@@ -2234,4 +2234,26 @@ class Cartflows_Helper {
 			$text
 		);
 	}
+
+	/**
+	 * Build a same-origin base path for the WooCommerce AJAX endpoint from the current request.
+	 * Only the request path is kept so a protocol-relative "//host" target can't send the step's AJAX off-site (Patchstack 39296).
+	 *
+	 * @since x.x.x
+	 * @return string Relative, same-site path beginning with exactly one slash.
+	 */
+	public static function get_ajax_endpoint_base_path() {
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only; only the path is used, never trusted request data.
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+
+		$path = wp_parse_url( $request_uri, PHP_URL_PATH );
+
+		if ( ! is_string( $path ) || '' === $path ) {
+			$path = '/';
+		}
+
+		// Force one leading slash so a "//host" authority (or back-slash variant) can't make the endpoint off-origin.
+		return '/' . ltrim( $path, "/\\ \t\r\n" );
+	}
 }

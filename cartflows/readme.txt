@@ -3,7 +3,7 @@ Contributors: sujaypawar, wpcrafter
 Tags: woocommerce, sales funnels, upsell, order bump, lead generation
 Requires at least: 5.8
 Tested up to: 7.1
-Stable tag: 3.3.2
+Stable tag: 3.3.3
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -403,6 +403,9 @@ We take plugin security extremely seriously. If you discover a vulnerability, pl
 4. Quickly re-arrange the steps.
 
 == Changelog ==
+
+= Version 3.3.3 - Wednesday, 18th November 2026 =
+* Security Fix: Hardened the security of the plugin reported by PatchStack.
 
 = Version 3.3.2 - Thursday, 5th November 2026 =
 * New: Added a bundle discount option to Frequently Bought Together that discounts the companion products in the widget and the cart.

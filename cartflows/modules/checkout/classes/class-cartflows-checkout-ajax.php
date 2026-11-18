@@ -87,8 +87,8 @@ class Cartflows_Checkout_Ajax {
 						);
 					}
 
-					$uri = explode( '?', esc_url_raw( $_SERVER['REQUEST_URI'] ), 2 );
-					$url = esc_url( $uri[0] );
+					// Same-origin request path only — a "//host" target would send wc_ajax_url off-site (Patchstack 39296).
+					$url = esc_url( Cartflows_Helper::get_ajax_endpoint_base_path() );
 				}
 
 				$query_args['wcf_checkout_id'] = $post->ID;

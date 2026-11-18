@@ -700,8 +700,8 @@ class Cartflows_Optin_Markup {
 						);
 					}
 
-					$uri = explode( '?', esc_url_raw( $_SERVER['REQUEST_URI'] ), 2 );
-					$uri = $uri[0];
+					// Same-origin request path only — a "//host" target would send wc_ajax_url off-site (Patchstack 39296).
+					$uri = Cartflows_Helper::get_ajax_endpoint_base_path();
 
 					$endpoint_url = esc_url( add_query_arg( $query_args, $uri ) );
 				}
