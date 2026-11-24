@@ -564,8 +564,19 @@ class Cartflows_Utils {
 
 			$products = apply_filters( 'cartflows_selected_checkout_products', $products, $checkout_id );
 
-			// This is frontend. Ignoring nonce rule.
-			if ( isset( $_GET['wcf-default'] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			/*
+			 * The `wcf-default` query parameter lets the request choose which of the
+			 * configured checkout products are added to the cart. That is a customer
+			 * product-selection action, so honour it only when the merchant has
+			 * enabled customer product selection for this checkout and the selection
+			 * mode actually lets the customer pick a subset. Otherwise the merchant's
+			 * saved `add_to_cart` defaults are authoritative and the parameter is
+			 * ignored, so an unauthenticated visitor cannot drop a required product
+			 * (or keep a dependent discounted product on its own) via a crafted URL.
+			 *
+			 * This is frontend. Ignoring nonce rule.
+			 */
+			if ( isset( $_GET['wcf-default'] ) && $this->is_customer_product_selection_allowed( $checkout_id ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Recommended
 				$products = $this->update_the_add_to_cart_param( $products );
 			}
 
@@ -602,6 +613,43 @@ class Cartflows_Utils {
 		}
 
 		return $products;
+	}
+
+	/**
+	 * Whether the `wcf-default` request parameter may override the saved add-to-cart defaults.
+	 *
+	 * Overriding which configured products are added to the cart is a customer
+	 * product-selection action. It is permitted only when the merchant has turned
+	 * on customer product selection for this checkout (a CartFlows Pro feature) and
+	 * the chosen selection mode lets the customer pick a subset of products. Under
+	 * the default `force-all` mode, or when product selection is off (including on
+	 * CartFlows free, where the feature does not exist), the saved defaults stand.
+	 *
+	 * @since 3.3.4
+	 * @param int $checkout_id Checkout step ID.
+	 * @return bool True when the parameter may be honoured, false to ignore it.
+	 */
+	public function is_customer_product_selection_allowed( $checkout_id ) {
+
+		if ( empty( $checkout_id ) ) {
+			return false;
+		}
+
+		// Customer product selection is a CartFlows Pro feature. If Pro is not active,
+		// the selection meta a checkout may still carry is stale and must not be
+		// trusted — otherwise `wcf-default` would be honoured again on a free site and
+		// a required product could be dropped. Require Pro before reading the settings.
+		if ( ! _is_cartflows_pro() ) {
+			return false;
+		}
+
+		if ( 'yes' !== wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-enable-product-options' ) ) {
+			return false;
+		}
+
+		$selection_mode = wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-product-options' );
+
+		return in_array( $selection_mode, array( 'single-selection', 'multiple-selection' ), true );
 	}
 
 	/**

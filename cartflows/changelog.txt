@@ -1,3 +1,6 @@
+Version 3.3.4 - Friday, 20th November 2026
+- Security Fix: Hardened the security of the plugin reported by PatchStack.
+
 Version 3.3.3 - Wednesday, 18th November 2026
 - Security Fix: Hardened the security of the plugin reported by PatchStack.
 

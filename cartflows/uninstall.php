@@ -61,6 +61,10 @@ if ( 'enable' === $is_delete ) {
 	// removes the meta for every user in one query.
 	delete_metadata( 'user', 0, 'cartflows-switch-to-new-ui-notice', '', true );
 
+	// Black Friday 2026 nudge dismissals (Dashboard bar and widget box), for every user.
+	delete_metadata( 'user', 0, 'cartflows_bf_2026_dismissed_bar', '', true );
+	delete_metadata( 'user', 0, 'cartflows_bf_2026_dismissed_widget', '', true );
+
 	if ( function_exists( 'as_unschedule_all_actions' ) ) {
 
 		$scheduled_hooks = array(

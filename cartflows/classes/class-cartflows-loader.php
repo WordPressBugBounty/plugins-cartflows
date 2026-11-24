@@ -143,7 +143,7 @@ if ( ! class_exists( 'Cartflows_Loader' ) ) {
 			define( 'CARTFLOWS_DIR', plugin_dir_path( CARTFLOWS_FILE ) );
 			define( 'CARTFLOWS_URL', plugins_url( '/', CARTFLOWS_FILE ) );
 
-			define( 'CARTFLOWS_VER', '3.3.3' );
+			define( 'CARTFLOWS_VER', '3.3.4' );
 			define( 'CARTFLOWS_SLUG', 'cartflows' );
 			define( 'CARTFLOWS_SETTINGS', 'cartflows_settings' );
 			define( 'CARTFLOWS_NAME', 'CartFlows' );
@@ -475,6 +475,9 @@ if ( ! class_exists( 'Cartflows_Loader' ) ) {
 
 				/* Dashboard widget — funnel performance summary on wp-admin/index.php. */
 				include_once CARTFLOWS_DIR . 'classes/class-cartflows-dashboard-widget.php';
+
+				/* Black Friday 2026 nudges — Dashboard bar and widget box, hidden after 5 December 2026. */
+				include_once CARTFLOWS_DIR . 'classes/class-cartflows-black-friday-nudge.php';
 			}
 
 			/* Admin loader — fork between legacy (admin-legacy-core/) and current (admin-core/) UI. */

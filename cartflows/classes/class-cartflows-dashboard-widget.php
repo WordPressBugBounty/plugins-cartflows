@@ -141,6 +141,12 @@ class Cartflows_Dashboard_Widget {
 				<?php echo esc_html( $message ); ?>
 			</div>
 
+			<?php
+			// During the Black Friday sale the deal box replaces the "Upgrade to Pro" button.
+			// The button is still printed, hidden, so dismissing the box can bring it back without a reload.
+			$has_deal_box = $locked && class_exists( 'Cartflows_Black_Friday_Nudge' ) && Cartflows_Black_Friday_Nudge::get_instance()->render_widget_box();
+			?>
+
 			<div class="wcf-dash-footer">
 				<?php if ( $locked ) : ?>
 					<a href="
@@ -156,7 +162,7 @@ class Cartflows_Dashboard_Widget {
 						) 
 					);
 					?>
-								" target="_blank" rel="noopener noreferrer" class="button button-primary"><?php esc_html_e( 'Upgrade to Pro', 'cartflows' ); ?></a>
+								" target="_blank" rel="noopener noreferrer" class="button button-primary" data-wcf-bf-fallback<?php echo $has_deal_box ? ' hidden' : ''; ?>><?php esc_html_e( 'Upgrade to Pro', 'cartflows' ); ?></a>
 				<?php endif; ?>
 				<div class="wcf-dash-footer-links">
 					<a href="
@@ -332,7 +338,8 @@ class Cartflows_Dashboard_Widget {
 			#cartflows_funnel_performance a.wcf-dash-card:focus-visible { outline: 2px solid var(--wp-admin-theme-color, #2271b1); outline-offset: 2px; }
 			#cartflows_funnel_performance .wcf-dash-message { margin-bottom: 14px; font-size: 13px; line-height: 1.5; color: #374151; }
 			#cartflows_funnel_performance .wcf-dash-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid #e5e7eb; }
-			#cartflows_funnel_performance .wcf-dash-footer-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+			#cartflows_funnel_performance .wcf-dash-footer [hidden] { display: none; }
+			#cartflows_funnel_performance .wcf-dash-footer-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-inline-start: auto; }
 			#cartflows_funnel_performance .wcf-dash-footer-links a { position: relative; font-size: 13px; font-weight: 500; text-decoration: none; color: var(--wp-admin-theme-color, #2271b1); transition: color .15s ease; }
 			#cartflows_funnel_performance .wcf-dash-footer-links a:hover { color: var(--wp-admin-theme-color-darker-10, #135e96); }
 			#cartflows_funnel_performance .wcf-dash-footer-links a + a::before { content: '·'; position: absolute; left: -10px; color: #d1d5db; font-weight: 700; }
