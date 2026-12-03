@@ -535,10 +535,12 @@ class Cartflows_Optin_Markup {
 
 		wp_enqueue_style( 'wcf-optin-template', wcf()->utils->get_css_url( 'optin-template' ), '', CARTFLOWS_VER );
 
+		Cartflows_Checkout_Markup::get_instance()->enqueue_form_persistence();
+
 		wp_enqueue_script(
 			'wcf-optin-template',
 			wcf()->utils->get_js_url( 'optin-template' ),
-			array( 'jquery' ),
+			array( 'jquery', 'wcf-form-persistence' ),
 			CARTFLOWS_VER,
 			true
 		);

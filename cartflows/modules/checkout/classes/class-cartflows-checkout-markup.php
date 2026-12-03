@@ -1340,6 +1340,54 @@ class Cartflows_Checkout_Markup {
 	}
 
 	/**
+	 * Enqueue the script that saves and restores the checkout form, with the data it reads.
+	 * The checkout and optin templates both depend on it.
+	 *
+	 * @since 3.4.0
+	 * @return void
+	 */
+	public function enqueue_form_persistence() {
+		wp_enqueue_script(
+			'wcf-form-persistence',
+			Cartflows_Utils::get_instance()->get_js_url( 'form-persistence' ),
+			array( 'jquery' ),
+			CARTFLOWS_VER,
+			true
+		);
+
+		$allow_persistence = apply_filters( 'cartflows_allow_persistence', 'yes' );
+
+		wp_localize_script(
+			'wcf-form-persistence',
+			'cartflows_form_persistence',
+			array(
+				'allow_persistence' => $allow_persistence,
+				'login_token'       => 'yes' === $allow_persistence ? $this->get_login_token() : '',
+				'url_prefill'       => is_auto_prefill_checkout_fields_enabled() ? 'yes' : 'no',
+			)
+		);
+	}
+
+	/**
+	 * One-way token for the saved checkout form's owner: empty for guests.
+	 * It changes with the user and the saved addresses, so an older browser copy is dropped.
+	 *
+	 * @since 3.4.0
+	 * @return string
+	 */
+	public function get_login_token() {
+		if ( ! is_user_logged_in() ) {
+			return '';
+		}
+
+		$user_id  = get_current_user_id();
+		$customer = new WC_Customer( $user_id );
+
+		// The edit context skips the view filters, which may change the address on each request.
+		return wp_hash( 'cartflows_checkout_form|' . $user_id . '|' . wp_json_encode( array( $customer->get_billing( 'edit' ), $customer->get_shipping( 'edit' ) ) ) );
+	}
+
+	/**
 	 * Load shortcode scripts.
 	 *
 	 * @return void
@@ -1347,10 +1395,12 @@ class Cartflows_Checkout_Markup {
 	public function shortcode_scripts() {
 		wp_enqueue_style( 'wcf-checkout-template', wcf()->utils->get_css_url( 'checkout-template' ), '', CARTFLOWS_VER );
 
+		$this->enqueue_form_persistence();
+
 		wp_enqueue_script(
 			'wcf-checkout-template',
 			wcf()->utils->get_js_url( 'checkout-template' ),
-			array( 'jquery' ),
+			array( 'jquery', 'wcf-form-persistence' ),
 			CARTFLOWS_VER,
 			true
 		);
@@ -2018,8 +2068,6 @@ class Cartflows_Checkout_Markup {
 		$vars['woocommerce_login_nonce'] = wp_create_nonce( 'woocommerce-login' );
 
 		$vars['wcf_file_upload_nonce'] = wp_create_nonce( 'wcf-file-upload' );
-
-		$vars['allow_persistence'] = apply_filters( 'cartflows_allow_persistence', 'yes' );
 
 		$vars['is_logged_in'] = is_user_logged_in();
 

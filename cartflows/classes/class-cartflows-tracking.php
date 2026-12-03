@@ -113,7 +113,9 @@ class Cartflows_Tracking {
 		}
 
 		$order = wc_get_order( $order_id );
-		if ( ! $order ) {
+
+		// Refunds have no order key, so a refund ID would fatal below.
+		if ( ! $order instanceof WC_Order ) {
 			return false;
 		}
 
@@ -134,27 +136,27 @@ class Cartflows_Tracking {
 		$vars['pinterest_consent_cookie'] = CARTFLOWS_PINTEREST_CONSENT;
 
 		if ( 'enable' === self::$fb_pixel_settings['facebook_pixel_add_payment_info'] ) {
-			$vars['fb_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_fb_response( 'add_payment_info' ) );
+			$vars['fb_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_fb_response( 'add_payment_info' ), JSON_HEX_TAG );
 		}
 
 		if ( 'enable' === self::$ga_settings['enable_add_payment_info'] ) {
-			$vars['add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_ga_response() );
+			$vars['add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_ga_response(), JSON_HEX_TAG );
 		}
 
 		if ( 'enable' === self::$tik_pixel_settings['enable_tiktok_add_payment_info'] ) {
-			$vars['tiktok_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_tiktok_response() );
+			$vars['tiktok_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_tiktok_response(), JSON_HEX_TAG );
 		}
 
 		if ( 'enable' === self::$pin_tag_settings['enable_pinterest_add_payment_info'] ) {
-			$vars['pinterest_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_pinterest_response() );
+			$vars['pinterest_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_pinterest_response(), JSON_HEX_TAG );
 		}
 
 		if ( 'enable' === self::$pin_tag_settings['enable_pinterest_signup'] ) {
-			$vars['pinterest_signup_info_data'] = wp_json_encode( $this->prepare_cart_data_pinterest_response( 'signup' ) );
+			$vars['pinterest_signup_info_data'] = wp_json_encode( $this->prepare_cart_data_pinterest_response( 'signup' ), JSON_HEX_TAG );
 		}
 
 		if ( 'enable' === self::$gads_settings['enable_google_ads_add_payment_info'] ) {
-			$vars['gads_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_gads_response() );
+			$vars['gads_add_payment_info_data'] = wp_json_encode( $this->prepare_cart_data_gads_response(), JSON_HEX_TAG );
 		}
 
 		return $vars;
@@ -236,7 +238,7 @@ class Cartflows_Tracking {
 
 		// Check if ViewContent is enable or disable.
 		if ( 'enable' === self::$fb_pixel_settings['facebook_pixel_view_content'] ) {
-			$view_content  = wp_json_encode( $this->prepare_viewcontent_data_fb_response() );
+			$view_content  = wp_json_encode( $this->prepare_viewcontent_data_fb_response(), JSON_HEX_TAG );
 			$event_script .= "
 			<script type='text/javascript'>
 				fbq( 'track', 'ViewContent', $view_content );
@@ -255,8 +257,8 @@ class Cartflows_Tracking {
 
 		if ( _is_wcf_checkout_type() && 'enable' === self::$fb_pixel_settings['facebook_pixel_initiate_checkout'] ) {
 
-			$cart_data              = wp_json_encode( $this->prepare_cart_data_fb_response( 'add_to_cart' ) );
-			$initiate_checkout_data = wp_json_encode( $this->prepare_cart_data_fb_response( 'initiate_checkout' ) );
+			$cart_data              = wp_json_encode( $this->prepare_cart_data_fb_response( 'add_to_cart' ), JSON_HEX_TAG );
+			$initiate_checkout_data = wp_json_encode( $this->prepare_cart_data_fb_response( 'initiate_checkout' ), JSON_HEX_TAG );
 
 			$event_script .= "
 			<script type='text/javascript'>
@@ -272,7 +274,7 @@ class Cartflows_Tracking {
 			if ( $this->is_valid_order_access( $order_id ) ) {
 				$purchase_details = $this->prepare_purchase_data_fb_response( $order_id );
 				if ( ! empty( $purchase_details ) ) {
-					$purchase_details = wp_json_encode( $purchase_details );
+					$purchase_details = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 					$event_script    .= "
 					<script type='text/javascript'>
 						fbq( 'track', 'Purchase', $purchase_details );
@@ -326,10 +328,16 @@ class Cartflows_Tracking {
 
 		// Iterating through each WC_Order_Item_Product objects.
 		foreach ( $order->get_items() as $item_key => $item ) {
-			$product                             = $item->get_product(); // Get the WC_Product object.
+			$product = $item->get_product(); // Get the WC_Product object.
+
+			// Skip products deleted after the order.
+			if ( ! $product instanceof WC_Product ) {
+				continue;
+			}
+
 			$purchase_data['content_ids'][]      = (string) $product->get_id();
 			$purchase_data['content_names'][]    = $product->get_name();
-			$purchase_data['content_category'][] = wp_strip_all_tags( wc_get_product_category_list( $product->get_id() ) );
+			$purchase_data['content_category'][] = self::get_plain_category_list( $product->get_id() );
 		}
 
 		$order_value = wcf()->options->get_checkout_meta_value( $order_id, '_order_total' );
@@ -372,7 +380,7 @@ class Cartflows_Tracking {
 		$params['value']            = $cart_total;
 		$params['content_name']     = substr( $product_data['product_names'], 2 );
 		$params['content_category'] = substr( $product_data['category_names'], 2 );
-		$params['contents']         = wp_json_encode( $product_data['cart_contents'] );
+		$params['contents']         = wp_json_encode( $product_data['cart_contents'], JSON_HEX_TAG );
 		$params['currency']         = get_woocommerce_currency();
 
 		if ( 'add_to_cart' !== $event ) {
@@ -411,7 +419,7 @@ class Cartflows_Tracking {
 				$params['currency']     = get_woocommerce_currency();
 				$params['value']        = $cart_total;
 				$params['content_type'] = 'product';
-				$params['contents']     = wp_json_encode( $product_data['cart_contents'] );
+				$params['contents']     = wp_json_encode( $product_data['cart_contents'], JSON_HEX_TAG );
 			}
 
 			// Added filter for offer pages  view content event compatibility.
@@ -448,7 +456,7 @@ class Cartflows_Tracking {
 				if ( $product_obj ) {
 					$content_ids[]  = (string) $product_obj->get_id();
 					$product_names  = $product_names . ', ' . $product_obj->get_name();
-					$category_names = $category_names . ', ' . wp_strip_all_tags( wc_get_product_category_list( $product_obj->get_id() ) );
+					$category_names = $category_names . ', ' . self::get_plain_category_list( $product_obj->get_id() );
 
 					$data = array(
 						'id'       => $product_obj->get_id(),
@@ -518,7 +526,7 @@ class Cartflows_Tracking {
 
 			$cart_data = $this->prepare_cart_data_ga_response();
 
-			$event_data = wp_json_encode( $cart_data );
+			$event_data = wp_json_encode( $cart_data, JSON_HEX_TAG );
 
 			if ( 'enable' === self::$ga_settings['enable_add_to_cart'] ) {
 				$event_script .= "
@@ -543,7 +551,7 @@ class Cartflows_Tracking {
 
 				if ( ! empty( $purchase_details ) ) {
 
-					$purchase_data = wp_json_encode( $purchase_details );
+					$purchase_data = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 
 					$event_script .= "
 						<script type='text/javascript'>
@@ -590,7 +598,7 @@ class Cartflows_Tracking {
 			'currency'        => $order->get_currency(),
 			'tax'             => self::format_number( $order->get_total_tax() ),
 			'shipping'        => self::format_number( $order->get_shipping_total() + $order->get_shipping_tax() ),
-			'coupon'          => $order->get_coupon_codes(),
+			'coupon'          => html_entity_decode( implode( ', ', $order->get_coupon_codes() ), ENT_QUOTES, 'UTF-8' ),
 			'non_interaction' => true,
 		);
 
@@ -637,7 +645,7 @@ class Cartflows_Tracking {
 			'currency'        => $order->get_currency(),
 			'tax'             => self::format_number( $order->get_total_tax() ),
 			'shipping'        => self::format_number( $order->get_shipping_total() + $order->get_shipping_tax() ),
-			'coupon'          => $order->get_coupon_codes(),
+			'coupon'          => html_entity_decode( implode( ', ', $order->get_coupon_codes() ), ENT_QUOTES, 'UTF-8' ),
 			'non_interaction' => true,
 		);
 
@@ -673,7 +681,7 @@ class Cartflows_Tracking {
 			'send_to'         => self::$ga_settings['google_analytics_id'],
 			'event_category'  => 'Enhanced-Ecommerce',
 			'currency'        => get_woocommerce_currency(),
-			'coupon'          => WC()->cart->get_applied_coupons(),
+			'coupon'          => html_entity_decode( implode( ', ', WC()->cart->get_applied_coupons() ), ENT_QUOTES, 'UTF-8' ),
 			'value'           => self::format_number( WC()->cart->cart_contents_total + WC()->cart->tax_total ),
 			'items'           => $items_data,
 			'non_interaction' => true,
@@ -707,7 +715,7 @@ class Cartflows_Tracking {
 			'send_to'         => $gads_tracking_id,
 			'event_category'  => 'Enhanced-Ecommerce',
 			'currency'        => get_woocommerce_currency(),
-			'coupon'          => WC()->cart->get_applied_coupons(),
+			'coupon'          => html_entity_decode( implode( ', ', WC()->cart->get_applied_coupons() ), ENT_QUOTES, 'UTF-8' ),
 			'value'           => self::format_number( WC()->cart->cart_contents_total + WC()->cart->tax_total ),
 			'items'           => $items_data,
 			'non_interaction' => true,
@@ -744,7 +752,7 @@ class Cartflows_Tracking {
 						'id'       => $product_obj->get_id(),
 						'name'     => $product_obj->get_name(),
 						'sku'      => $product_obj->get_sku(),
-						'category' => wp_strip_all_tags( wc_get_product_category_list( $product_obj->get_id() ) ),
+						'category' => self::get_plain_category_list( $product_obj->get_id() ),
 						'price'    => self::format_number( $value['line_subtotal'] + $value['line_subtotal_tax'] ),
 						'quantity' => $value['quantity'],
 					);
@@ -765,7 +773,7 @@ class Cartflows_Tracking {
 		if ( 'enable' === self::$tik_pixel_settings['tiktok_pixel_tracking'] ) {
 
 			$tiktok_id     = isset( self::$tik_pixel_settings['tiktok_pixel_id'] ) ? trim( (string) sanitize_text_field( self::$tik_pixel_settings['tiktok_pixel_id'] ) ) : '';
-			$identify_data = wp_json_encode( $this->prepare_identity_data_for_pixel_events() );
+			$identify_data = wp_json_encode( $this->prepare_identity_data_for_pixel_events(), JSON_HEX_TAG );
 
 			$tik_script = "
 			<!-- TikTok Pixel Script By CartFlows -->
@@ -812,7 +820,7 @@ class Cartflows_Tracking {
 			$view_content = $this->prepare_viewcontent_data_tiktok_response();
 
 			if ( ! empty( $view_content ) ) {
-				$view_content_data = wp_json_encode( $this->prepare_viewcontent_data_tiktok_response() );
+				$view_content_data = wp_json_encode( $this->prepare_viewcontent_data_tiktok_response(), JSON_HEX_TAG );
 				$event_script     .= "
 				<script type='text/javascript'>
 					setTimeout(function () {
@@ -847,12 +855,17 @@ class Cartflows_Tracking {
 					$order_id = intval( $_GET['wcf-order'] );//phpcs:ignore WordPress.Security.NonceVerification.Recommended
 					$order    = wc_get_order( $order_id );
 
-					// Check if the order exists.
-					if ( $order ) {
+					// The order key check stops order ID guessing from exposing order data.
+					if ( $order instanceof WC_Order && $this->is_valid_order_access( $order_id ) ) {
 						$total_value = $order->get_total();
 
 						foreach ( $order->get_items() as $item_id => $item ) {
 							$product = $item->get_product();
+
+							// Skip products deleted after the order.
+							if ( ! $product instanceof WC_Product ) {
+								continue;
+							}
 
 							$contents[] = array(
 								'content_id'   => $product->get_id(),
@@ -1008,6 +1021,11 @@ class Cartflows_Tracking {
 		foreach ( $order->get_items() as $item_key => $item ) {
 			$product = $item->get_product(); // Get the WC_Product object.
 
+			// Skip products deleted after the order.
+			if ( ! $product instanceof WC_Product ) {
+				continue;
+			}
+
 			// Append each product details to contents array.
 			$contents[] = array(
 				'content_id'   => (string) $product->get_id(),
@@ -1040,7 +1058,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$tik_pixel_settings['enable_tiktok_add_to_cart'] ) {
 			$cart_data = $this->prepare_cart_data_tiktok_response( 'add_to_cart' );
 			if ( ! empty( $cart_data ) ) {
-				$cart_data = wp_json_encode( $cart_data );
+				$cart_data = wp_json_encode( $cart_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1054,7 +1072,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$tik_pixel_settings['enable_tiktok_begin_checkout'] ) {
 			$checkout_data = $this->prepare_cart_data_tiktok_response();
 			if ( ! empty( $checkout_data ) ) {
-				$checkout_data = wp_json_encode( $checkout_data );
+				$checkout_data = wp_json_encode( $checkout_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1069,7 +1087,7 @@ class Cartflows_Tracking {
 			if ( $this->is_valid_order_access( $order_id ) ) {
 				$purchase_details = $this->prepare_purchase_data_tiktok_response( $order_id );
 				if ( ! empty( $purchase_details ) ) {
-					$purchase_details = wp_json_encode( $purchase_details );
+					$purchase_details = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 					$event_script    .= "
 					<script type='text/javascript'>
 						ttq.instance('" . esc_js( $tiktok_id ) . "').track( 'CompletePayment', $purchase_details );
@@ -1137,7 +1155,7 @@ class Cartflows_Tracking {
 
 			$cart_data = $this->prepare_cart_data_gads_response();
 
-			$event_data = wp_json_encode( $cart_data );
+			$event_data = wp_json_encode( $cart_data, JSON_HEX_TAG );
 
 			if ( 'enable' === self::$gads_settings['enable_google_ads_add_to_cart'] ) {
 				$event_script .= "
@@ -1163,7 +1181,7 @@ class Cartflows_Tracking {
 
 				if ( ! empty( $purchase_details ) ) {
 
-					$purchase_data = wp_json_encode( $purchase_details );
+					$purchase_data = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 
 					$event_script .= "
 						<script type='text/javascript'>
@@ -1255,7 +1273,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$pin_tag_settings['enable_pinterest_add_to_cart'] ) {
 			$cart_data = $this->prepare_cart_data_pinterest_response();
 			if ( ! empty( $cart_data ) ) {
-				$cart_data = wp_json_encode( $cart_data );
+				$cart_data = wp_json_encode( $cart_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1270,7 +1288,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$pin_tag_settings['enable_pinterest_begin_checkout'] ) {
 			$checkout_data = $this->prepare_cart_data_pinterest_response();
 			if ( ! empty( $checkout_data ) ) {
-				$checkout_data = wp_json_encode( $checkout_data );
+				$checkout_data = wp_json_encode( $checkout_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1287,7 +1305,7 @@ class Cartflows_Tracking {
 			if ( $this->is_valid_order_access( $order_id ) ) {
 				$purchase_details = $this->prepare_purchase_data_pinterest_response( $order_id );
 				if ( ! empty( $purchase_details ) ) {
-					$purchase_details = wp_json_encode( $purchase_details );
+					$purchase_details = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 					$event_script    .= "
 					<script type='text/javascript'>
 						if (typeof pintrk !== 'undefined') {
@@ -1332,7 +1350,7 @@ class Cartflows_Tracking {
 			$line_item = array(
 				'product_id'       => $cart_item['product_id'],
 				'product_name'     => $product->get_name(),
-				'product_category' => $product->get_category_ids() ? wp_get_post_terms( $product->get_id(), 'product_cat', array( 'fields' => 'names' ) )[0] : '',
+				'product_category' => $product->get_category_ids() ? html_entity_decode( wp_get_post_terms( $product->get_id(), 'product_cat', array( 'fields' => 'names' ) )[0], ENT_QUOTES, 'UTF-8' ) : '',
 			);
 
 			if ( 'signup' !== $event ) {
@@ -1379,7 +1397,7 @@ class Cartflows_Tracking {
 				'product_variant'  => $item->get_variation_id(),
 				'product_price'    => self::format_number( $order->get_item_total( $item, true ) ),
 				'product_quantity' => $item->get_quantity(),
-				'product_category' => $product->get_category_ids() ? wp_get_post_terms( $product->get_id(), 'product_cat', array( 'fields' => 'names' ) )[0] : '',
+				'product_category' => ( $product instanceof WC_Product && $product->get_category_ids() ) ? html_entity_decode( wp_get_post_terms( $product->get_id(), 'product_cat', array( 'fields' => 'names' ) )[0], ENT_QUOTES, 'UTF-8' ) : '',
 			);
 		}
 
@@ -1387,6 +1405,17 @@ class Cartflows_Tracking {
 		$order->save();
 
 		return $purchase_data;
+	}
+
+	/**
+	 * Get the product category names as plain text for the pixel payloads.
+	 *
+	 * @since 3.4.0
+	 * @param mixed $product_id product id.
+	 * @return string
+	 */
+	public static function get_plain_category_list( $product_id ) {
+		return html_entity_decode( wp_strip_all_tags( (string) wc_get_product_category_list( is_numeric( $product_id ) ? (int) $product_id : 0 ) ), ENT_QUOTES, 'UTF-8' );
 	}
 
 	/**
@@ -1458,7 +1487,7 @@ class Cartflows_Tracking {
 		global $post, $wcf_step;
 
 		$identify_data = $this->prepare_identity_data_for_pixel_events();
-		$step_id       = $wcf_step ? $wcf_step->get_current_step() : $post->ID;
+		$step_id       = $wcf_step ? $wcf_step->get_current_step() : ( $post instanceof WP_Post ? $post->ID : 0 );
 
 		$common_data = array(
 			'price'       => 0,
@@ -1559,7 +1588,7 @@ class Cartflows_Tracking {
 			$view_content = apply_filters( 'cartflows_snapchat_view_content_offer', $this->prepare_event_data_snapchat_response(), $step_id );
 
 			if ( ! empty( $view_content ) ) {
-				$view_content_data = wp_json_encode( $view_content );
+				$view_content_data = wp_json_encode( $view_content, JSON_HEX_TAG );
 				$event_script     .= "
 				<script type='text/javascript'>
 					snaptr('track', 'VIEW_CONTENT', $view_content_data);
@@ -1587,23 +1616,10 @@ class Cartflows_Tracking {
 				$order_id = intval( $_GET['wcf-order'] );//phpcs:ignore WordPress.Security.NonceVerification.Recommended
 				$order    = wc_get_order( $order_id );
 
-				// If the order exists, prepare order details.
-				if ( $order ) {
-					$items         = $order->get_items();
-					$item_category = implode(
-						',',
-						array_map(
-							function ( $item ) {
-								return wp_strip_all_tags( wc_get_product_category_list( $item['product_id'] ) );
-							},
-							$items
-						)
-					);
-
-					$params['item_ids']      = array_column( $items, 'product_id' );
-					$params['item_category'] = $item_category;
-					$params['number_items']  = array_sum( array_column( $items, 'qty' ) );
-					$params['price']         = $order->get_total();
+				// The order key check stops order ID guessing from exposing order data.
+				if ( $order instanceof WC_Order && $this->is_valid_order_access( $order_id ) ) {
+					$params          = array_merge( $params, $this->get_snapchat_order_items_data( $order ) );
+					$params['price'] = $order->get_total();
 				}
 			}
 		} elseif ( _is_wcf_checkout_type() || _is_wcf_landing_type() ) {
@@ -1615,7 +1631,7 @@ class Cartflows_Tracking {
 					',',
 					array_map(
 						function ( $item ) {
-							return wp_strip_all_tags( wc_get_product_category_list( $item['product_id'] ) );
+							return self::get_plain_category_list( $item['product_id'] );
 						},
 						$items
 					)
@@ -1640,30 +1656,14 @@ class Cartflows_Tracking {
 	 * @return array
 	 */
 	public function prepare_purchase_data_snapchat_response( $order_id ) {
-		$order               = wc_get_order( $order_id );
-		$is_checkout_tracked = $order->get_meta( '_wcf_snapchat_checkout_tracked' );
-		$is_optin            = $order->get_meta( '_wcf_optin_id' );
+		$order = wc_get_order( $order_id );
 
-		if ( ! $order || $is_checkout_tracked || $is_optin ) {
+		if ( ! $order instanceof WC_Order || $order->get_meta( '_wcf_snapchat_checkout_tracked' ) || $order->get_meta( '_wcf_optin_id' ) ) {
 			return array();
 		}
 
 		// Initialize parameters with default values.
 		$purchase_data = $this->prepare_common_data_snapchat_response();
-
-		// Retrieve order items.
-		$items = $order->get_items();
-
-		// Prepare item categories.
-		$item_category = implode(
-			',',
-			array_map(
-				function ( $item ) {
-					return wp_strip_all_tags( wc_get_product_category_list( $item['product_id'] ) );
-				},
-				$items
-			)
-		);
 
 		// Set customer ID if available.
 		if ( $order->get_customer_id() ) {
@@ -1672,16 +1672,43 @@ class Cartflows_Tracking {
 
 		$purchase_data['transaction_id'] = $order_id;
 		$purchase_data['currency']       = $order->get_currency();
-		$purchase_data['item_ids']       = array_column( $items, 'product_id' );
-		$purchase_data['item_category']  = $item_category;
-		$purchase_data['number_items']   = array_sum( array_column( $items, 'qty' ) );
+		$purchase_data                   = array_merge( $purchase_data, $this->get_snapchat_order_items_data( $order ) );
 		$purchase_data['price']          = $order->get_total();
 
 		// Mark the order as tracked for this event.
-		$order->update_meta_data( '_wcf_snapchat_checkout_tracked', true );
+		$order->update_meta_data( '_wcf_snapchat_checkout_tracked', '1' );
 		$order->save();
 
 		return $purchase_data;
+	}
+
+	/**
+	 * Get the Snapchat item IDs, categories and quantity of an order.
+	 *
+	 * @since 3.4.0
+	 * @param WC_Order $order order object.
+	 * @return array{item_ids: string[], item_category: string, number_items: int}
+	 */
+	private function get_snapchat_order_items_data( $order ) {
+		$ids        = array();
+		$categories = array();
+		$qty        = 0;
+
+		foreach ( $order->get_items() as $item ) {
+			if ( ! $item instanceof WC_Order_Item_Product ) {
+				continue;
+			}
+
+			$ids[]        = (string) $item->get_product_id();
+			$categories[] = self::get_plain_category_list( $item->get_product_id() );
+			$qty         += $item->get_quantity();
+		}
+
+		return array(
+			'item_ids'      => $ids,
+			'item_category' => implode( ',', $categories ),
+			'number_items'  => $qty,
+		);
 	}
 
 	/**
@@ -1697,7 +1724,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$snapchat_settings['enable_snapchat_add_to_cart'] ) {
 			$cart_data = $this->prepare_event_data_snapchat_response();
 			if ( ! empty( $cart_data ) ) {
-				$cart_data = wp_json_encode( $cart_data );
+				$cart_data = wp_json_encode( $cart_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1710,7 +1737,7 @@ class Cartflows_Tracking {
 		if ( _is_wcf_checkout_type() && 'enable' === self::$snapchat_settings['enable_snapchat_begin_checkout'] ) {
 			$checkout_data = $this->prepare_event_data_snapchat_response();
 			if ( ! empty( $checkout_data ) ) {
-				$checkout_data = wp_json_encode( $checkout_data );
+				$checkout_data = wp_json_encode( $checkout_data, JSON_HEX_TAG );
 
 				$event_script .= "
 				<script type='text/javascript'>
@@ -1726,7 +1753,7 @@ class Cartflows_Tracking {
 			if ( $this->is_valid_order_access( $order_id ) ) {
 				$purchase_details = $this->prepare_purchase_data_snapchat_response( $order_id );
 				if ( ! empty( $purchase_details ) ) {
-					$purchase_details = wp_json_encode( $purchase_details );
+					$purchase_details = wp_json_encode( $purchase_details, JSON_HEX_TAG );
 					$event_script    .= "
 					<script type='text/javascript'>
 						snaptr('track', 'PURCHASE', $purchase_details);
@@ -1759,7 +1786,7 @@ class Cartflows_Tracking {
 						$subscription_data['transaction_id'] = $order_id;
 						$subscription_data['currency']       = $order->get_currency();
 
-						$subscription_data = wp_json_encode( $subscription_data );
+						$subscription_data = wp_json_encode( $subscription_data, JSON_HEX_TAG );
 
 						$event_script .= "
 						<script type='text/javascript'>

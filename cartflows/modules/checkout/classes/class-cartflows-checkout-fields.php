@@ -280,23 +280,15 @@ class Cartflows_Checkout_Fields {
 
 
 	/**
-	 * Example values shown in Instant Checkout's fields, keyed by field name without its address prefix.
-	 * Only fields whose format is worth demonstrating appear here; the rest are left empty.
+	 * Example values for Instant Checkout's fields, keyed by field name without its address prefix.
+	 * Empty by default, so a blank placeholder falls back to the label; add examples through the filter.
 	 *
 	 * @since x.x.x
 	 * @return array<string, string>
 	 */
 	public function get_instant_checkout_placeholders() {
 
-		return apply_filters(
-			'cartflows_instant_checkout_field_placeholders',
-			array(
-				'email'      => __( 'you@example.com', 'cartflows' ),
-				'first_name' => __( 'Jane', 'cartflows' ),
-				'last_name'  => __( 'Doe', 'cartflows' ),
-				'phone'      => __( '+1 415 555 0142', 'cartflows' ),
-			)
-		);
+		return apply_filters( 'cartflows_instant_checkout_field_placeholders', array() );
 	}
 
 	/**
@@ -324,8 +316,8 @@ class Cartflows_Checkout_Fields {
 	}
 
 	/**
-	 * Placeholder for one Instant Checkout field: a merchant-set placeholder wins, an example
-	 * fills a blank or echoing one, and the label itself is the last resort so the box is never empty.
+	 * Placeholder for one Instant Checkout field: a merchant-set placeholder wins, a filtered example
+	 * fills a blank or echoing one, and the label is the last resort so the box is never empty.
 	 *
 	 * @since x.x.x
 	 * @param string              $key   field key, with or without a billing/shipping prefix.
@@ -401,7 +393,7 @@ class Cartflows_Checkout_Fields {
 
 					foreach ( $fields as $key => $props ) {
 
-						// Instant Checkout shows the label already, so the box carries an example or nothing.
+						// Instant Checkout keeps a distinct placeholder, otherwise the label, never a label plus asterisk.
 						if ( $is_instant ) {
 							$fields[ $key ]['placeholder'] = $this->get_instant_checkout_placeholder( $key, $fields[ $key ] );
 						} elseif ( empty( $fields[ $key ]['placeholder'] ) && ! empty( $fields[ $key ]['label'] ) ) {
@@ -675,7 +667,7 @@ class Cartflows_Checkout_Fields {
 							continue;
 						}
 
-						// Instant Checkout shows the label already, so the box carries an example or nothing.
+						// Instant Checkout keeps a distinct placeholder, otherwise the label, never a label plus asterisk.
 						if ( $is_instant ) {
 							$fields[ $type ][ $key ]['placeholder'] = $this->get_instant_checkout_placeholder( $key, $fields[ $type ][ $key ] );
 						} elseif ( empty( $fields[ $type ][ $key ]['placeholder'] ) ) {

@@ -69,7 +69,7 @@ class Steps extends AjaxBase {
 	 */
 	public function update_step_title() {
 
-		$response_data = array( 'messsage' => $this->get_error_msg( 'permission' ) );
+		$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 
 		if ( ! current_user_can( 'cartflows_manage_flows_steps' ) ) {
 			wp_send_json_error( $response_data );
@@ -96,6 +96,13 @@ class Steps extends AjaxBase {
 			wp_send_json( $result );
 		}
 
+		// The request has no funnel ID, so check access to the funnel the step belongs to.
+		$flow_id = get_post_meta( $step_id, 'wcf-flow-id', true );
+
+		if ( ! is_scalar( $flow_id ) || ! $this->user_can_edit_flow( (int) $flow_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
+		}
+
 		if ( empty( $step_id ) || empty( $new_step_title ) ) {
 			wp_send_json( $result );
 		}
@@ -120,9 +127,7 @@ class Steps extends AjaxBase {
 	 */
 	public function clone_step() {
 
-		global $wpdb;
-
-		$response_data = array( 'messsage' => $this->get_error_msg( 'permission' ) );
+		$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 
 		if ( ! current_user_can( 'cartflows_manage_flows_steps' ) ) {
 			wp_send_json_error( $response_data );
@@ -155,6 +160,10 @@ class Steps extends AjaxBase {
 		/* Check if CartFlows Post type */
 		if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
 			wp_send_json( $result );
+		}
+
+		if ( ! $this->user_can_edit_flow( $flow_id ) || ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
 		}
 
 		/**
@@ -210,35 +219,8 @@ class Steps extends AjaxBase {
 				wp_set_object_terms( $new_step_id, $post_terms, $taxonomy, false );
 			}
 
-			/**
-			 * Duplicate all post meta just in two SQL queries
-			 */
-			$post_meta_infos = $wpdb->get_results( //phpcs:ignore WordPress.DB.DirectDatabaseQuery
-				$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $step_id )
-			);
-
-			if ( ! empty( $post_meta_infos ) ) {
-
-				$sql_query = "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES ";
-
-				$sql_query_sel = array();
-
-				foreach ( $post_meta_infos as $meta_info ) {
-
-					$meta_key = $meta_info->meta_key;
-
-					if ( '_wp_old_slug' === $meta_key ) {
-						continue;
-					}
-
-					$sql_query_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_step_id, $meta_key, $meta_info->meta_value );
-
-				}
-
-				$sql_query .= implode( ',', $sql_query_sel );
-
-				$wpdb->query( $sql_query ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-			}
+			// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+			\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
 			$flow_steps = get_post_meta( $flow_id, 'wcf-steps', true );
 			$step_type  = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -291,7 +273,7 @@ class Steps extends AjaxBase {
 	 */
 	public function delete_step() {
 
-		$response_data = array( 'messsage' => $this->get_error_msg( 'permission' ) );
+		$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 
 		if ( ! current_user_can( 'cartflows_manage_flows_steps' ) ) {
 			wp_send_json_error( $response_data );
@@ -322,6 +304,10 @@ class Steps extends AjaxBase {
 		/* Check if CartFlows Post type */
 		if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
 			wp_send_json( $result );
+		}
+
+		if ( ! $this->user_can_edit_flow( $flow_id ) || ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
 		}
 
 		$flow_steps = get_post_meta( $flow_id, 'wcf-steps', true );
@@ -383,7 +369,7 @@ class Steps extends AjaxBase {
 	 */
 	public function save_meta_settings() {
 
-		$response_data = array( 'messsage' => $this->get_error_msg( 'permission' ) );
+		$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 
 		if ( ! current_user_can( 'cartflows_manage_flows_steps' ) ) {
 			wp_send_json_error( $response_data );
@@ -408,10 +394,15 @@ class Steps extends AjaxBase {
 			wp_send_json( $result );
 		}
 
+		$flow_id = isset( $_POST['post_id'] ) ? intval( $_POST['post_id'] ) : 0;
 		$step_id = isset( $_POST['step_id'] ) ? intval( $_POST['step_id'] ) : 0;
 
 		if ( CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
 			wp_send_json_error( $result );
+		}
+
+		if ( ! $this->user_can_edit_flow( $flow_id ) || ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
 		}
 
 		$step_tile = isset( $_POST['post_title'] ) ? sanitize_text_field( wp_unslash( $_POST['post_title'] ) ) : get_the_title( $step_id );

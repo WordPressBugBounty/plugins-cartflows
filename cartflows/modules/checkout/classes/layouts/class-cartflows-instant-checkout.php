@@ -845,7 +845,6 @@ class Cartflows_Instant_Checkout {
 		<?php
 		$custom_shipping_section = ob_get_clean();
 		echo $custom_shipping_section; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-		ob_end_flush();
 	}
 
 	/**
@@ -863,7 +862,6 @@ class Cartflows_Instant_Checkout {
 		<?php
 		$custom_payment_heading = ob_get_clean();
 		echo $custom_payment_heading; //phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
-		ob_end_flush();
 	}
 
 	/**

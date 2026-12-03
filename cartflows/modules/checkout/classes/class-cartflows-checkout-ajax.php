@@ -154,30 +154,41 @@ class Cartflows_Checkout_Ajax {
 	}
 
 	/**
-	 * Remove cart item.
+	 * Remove a cart item, naming only a product from the caller's own cart, found by its cart item key.
+	 * The request's p_id is never resolved to a title, so other posts' titles can't be read (Patchstack 40701).
 	 */
 	public function wcf_woo_remove_cart_product() {
 		check_ajax_referer( 'wcf-remove-cart-product', 'security' );
-		$product_key   = isset( $_POST['p_key'] ) ? sanitize_text_field( wp_unslash( $_POST['p_key'] ) ) : false;
-		$product_id    = isset( $_POST['p_id'] ) ? sanitize_text_field( wp_unslash( $_POST['p_id'] ) ) : '';
-		$product_title = get_the_title( $product_id );
+		$product_key = isset( $_POST['p_key'] ) ? sanitize_text_field( wp_unslash( $_POST['p_key'] ) ) : '';
 
 		$needs_shipping = false;
 		$is_order_bump  = false;
 		$order_bump_id  = '';
+		$cart_item      = array();
 
-		// Check if the product is an order bump before removing it.
 		if ( ! empty( $product_key ) ) {
 			$cart_item = WC()->cart->get_cart_item( $product_key );
-			if ( isset( $cart_item['cartflows_bump'] ) && $cart_item['cartflows_bump'] ) {
-				$is_order_bump = true;
-				$order_bump_id = isset( $cart_item['ob_id'] ) ? $cart_item['ob_id'] : '';
+
+			if ( ! empty( $cart_item ) ) {
+				WC()->cart->remove_cart_item( $product_key );
+			} else {
+				// A repeat click on an item this cart already removed still names and reports it; the property exists on every WC version.
+				$removed_items = (array) WC()->cart->removed_cart_contents;
+				$cart_item     = isset( $removed_items[ $product_key ] ) ? $removed_items[ $product_key ] : array();
 			}
-			
-			WC()->cart->remove_cart_item( $product_key );
-			$msg = "<div class='woocommerce-message'>" . $product_title . __( ' has been removed.', 'cartflows' ) . '</div>';
+		}
+
+		// Report an order bump so the front end unticks its checkbox.
+		if ( isset( $cart_item['cartflows_bump'] ) && $cart_item['cartflows_bump'] ) {
+			$is_order_bump = true;
+			$order_bump_id = isset( $cart_item['ob_id'] ) ? $cart_item['ob_id'] : '';
+		}
+
+		if ( ! empty( $cart_item['product_id'] ) ) {
+			$product_name = wp_strip_all_tags( get_the_title( absint( $cart_item['product_id'] ) ) );
+			$msg          = "<div class='woocommerce-message'>" . esc_html( $product_name ) . esc_html__( ' has been removed.', 'cartflows' ) . '</div>';
 		} else {
-			$msg = "<div class='woocommerce-message'>" . __( 'Sorry there was a problem removing ', 'cartflows' ) . $product_title;
+			$msg = "<div class='woocommerce-message'>" . esc_html__( 'Sorry there was a problem removing this product.', 'cartflows' ) . '</div>';
 		}
 
 		foreach ( WC()->cart->get_cart() as $cart_item_key => $values ) {

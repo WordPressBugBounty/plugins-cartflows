@@ -507,8 +507,6 @@ class Flows extends AjaxBase {
 			wp_send_json_error( $response_data );
 		}
 
-		global $wpdb;
-
 		/**
 		 * Let's start cloning
 		 */
@@ -551,36 +549,8 @@ class Flows extends AjaxBase {
 			wp_set_object_terms( $new_flow_id, $post_terms, $taxonomy, false );
 		}
 
-		/**
-		 * Duplicate all post meta just in two SQL queries
-		 */
-		// Using custom query to clone flow & step meta data as it is better than WP functions in case in large data.
-		$post_meta_infos = $wpdb->get_results( //phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $post_id )
-		);
-
-		if ( ! empty( $post_meta_infos ) ) {
-
-			$sql_query = "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES ";
-
-			$sql_query_sel = array();
-
-			foreach ( $post_meta_infos as $meta_info ) {
-
-				$meta_key = $meta_info->meta_key;
-
-				if ( '_wp_old_slug' === $meta_key ) {
-					continue;
-				}
-
-				$sql_query_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_flow_id, $meta_key, $meta_info->meta_value );
-
-			}
-
-			$sql_query .= implode( ',', $sql_query_sel );
-
-			$wpdb->query( $sql_query ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-		}
+		// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+		\Cartflows_Helper::copy_post_meta( $post_id, $new_flow_id );
 
 		/* Steps Cloning */
 		$flow_steps     = get_post_meta( $post_id, 'wcf-steps', true );
@@ -622,32 +592,8 @@ class Flows extends AjaxBase {
 				 */
 				$new_step_id = wp_insert_post( $step_args );
 
-				/**
-				 * Duplicate all step meta
-				 */
-				$post_meta_infos = $wpdb->get_results( //phpcs:ignore WordPress.DB.DirectDatabaseQuery
-					$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $step_id )
-				);
-
-				if ( ! empty( $post_meta_infos ) ) {
-
-					$sql_query = "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES ";
-
-					$sql_query_sel = array();
-
-					foreach ( $post_meta_infos as $meta_info ) {
-
-						$meta_key = $meta_info->meta_key;
-
-						$meta_value = $meta_info->meta_value;
-
-						$sql_query_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_step_id, $meta_key, $meta_value );
-					}
-
-					$sql_query .= implode( ',', $sql_query_sel );
-
-					$wpdb->query( $sql_query ); //phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-				}
+				// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+				\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
 				// insert post meta.
 				update_post_meta( $new_step_id, 'wcf-flow-id', $new_flow_id );

@@ -50,13 +50,14 @@ class AbSteps extends AjaxBase {
 	 */
 	public function register_ajax_events() {
 
-		$ajax_events = array(
-			'hide_archive_ab_test_variation',
-			'permanent_delete_archive_ab_test_variation',
-			'save_ab_test_setting',
-		);
+		$this->init_ajax_events( array( 'save_ab_test_setting' ) );
 
-		$this->init_ajax_events( $ajax_events );
+		// CartFlows Pro 3.2.0+ registers these actions too; priority 20 lets its handlers answer first.
+		foreach ( array( 'hide_archive_ab_test_variation', 'permanent_delete_archive_ab_test_variation' ) as $ajax_event ) {
+			add_action( 'wp_ajax_cartflows_' . $ajax_event, array( $this, $ajax_event ), 20 );
+
+			$this->localize_ajax_action_nonce( $ajax_event );
+		}
 	}
 
 	/**
@@ -95,6 +96,10 @@ class AbSteps extends AjaxBase {
 
 		if ( CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
 			wp_send_json_error( $result );
+		}
+
+		if ( ! $this->user_can_edit_flow( intval( wcf()->utils->get_flow_id_from_step_id( $step_id ) ) ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
 		}
 
 		update_post_meta( $step_id, 'wcf-hide-step', true );
@@ -150,6 +155,10 @@ class AbSteps extends AjaxBase {
 
 		if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
 			wp_send_json( $result );
+		}
+
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
 		}
 
 		$flow_steps = get_post_meta( $flow_id, 'wcf-steps', true );

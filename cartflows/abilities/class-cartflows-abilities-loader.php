@@ -136,6 +136,47 @@ class Cartflows_Abilities_Loader {
 		 */
 		add_action( 'wp_abilities_api_init', array( $this->runtime, 'register' ) );
 	}
+
+	/**
+	 * Whether an abilities switch is on. Off values ('0', 'false', 'no', 'off'…) are matched
+	 * explicitly, because PHP reads strings such as 'false' as true.
+	 *
+	 * @since 3.4.0
+	 * @param string $option Option name.
+	 * @return bool
+	 */
+	public static function is_switch_on( $option ) {
+
+		$value = get_option( $option, true );
+
+		if ( is_bool( $value ) ) {
+			return $value;
+		}
+
+		if ( ! is_scalar( $value ) ) {
+			return ! empty( $value );
+		}
+
+		return ! in_array( strtolower( trim( (string) $value ) ), array( '', '0', 'false', 'no', 'off', 'disable', 'disabled' ), true );
+	}
+
+	/**
+	 * Whether CartFlows and CartFlows Pro abilities should be registered at all.
+	 *
+	 * @since 3.4.0
+	 * @return bool
+	 */
+	public static function abilities_enabled() {
+
+		/**
+		 * Filters whether CartFlows and CartFlows Pro abilities are registered with the Abilities API.
+		 * Defaults to the `cartflows_abilities_api_enabled` switch.
+		 *
+		 * @since 3.4.0
+		 * @param bool $enabled Whether abilities are registered.
+		 */
+		return (bool) apply_filters( 'cartflows_abilities_api_enabled', self::is_switch_on( 'cartflows_abilities_api_enabled' ) );
+	}
 }
 
 Cartflows_Abilities_Loader::get_instance();

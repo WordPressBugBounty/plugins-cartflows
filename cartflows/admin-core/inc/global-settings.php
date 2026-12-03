@@ -1374,6 +1374,7 @@ class GlobalSettings {
 					),
 				),
 			),
+			'ai_mcp'                 => AiMcp::get_settings_fields(),
 			'other'                  => array(
 				'title'       => '',
 				'description' => __( 'Advanced utilities for regenerating assets and resetting state.', 'cartflows' ),

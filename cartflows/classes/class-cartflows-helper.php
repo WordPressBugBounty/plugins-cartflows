@@ -290,6 +290,45 @@ class Cartflows_Helper {
 	}
 
 	/**
+	 * Copy a post's meta to a freshly cloned post in one query, then drop the clone's meta cache.
+	 * Skips `_wp_old_slug` and keys the clone already has, which wp_insert_post() hooks may have written.
+	 *
+	 * @param int $from_id Source post ID.
+	 * @param int $to_id   Clone post ID.
+	 * @return void
+	 */
+	public static function copy_post_meta( $from_id, $to_id ) {
+		global $wpdb;
+
+		$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id = %d", $from_id )
+		);
+
+		// Read from the database, not the cache, which may be stale at this point.
+		$existing = $wpdb->get_col( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->prepare( "SELECT DISTINCT meta_key FROM $wpdb->postmeta WHERE post_id = %d", $to_id )
+		);
+
+		$skip   = array_flip( array_merge( array( '_wp_old_slug' ), $existing ) );
+		$values = array();
+
+		foreach ( $rows as $row ) {
+			if ( isset( $skip[ $row->meta_key ] ) ) {
+				continue;
+			}
+
+			$values[] = $wpdb->prepare( '( %d, %s, %s )', $to_id, $row->meta_key, $row->meta_value );
+		}
+
+		if ( ! empty( $values ) ) {
+			$wpdb->query( "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES " . implode( ',', $values ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
+		}
+
+		// The raw insert skips the meta cache that wp_insert_post() hooks may have primed, so drop it.
+		wp_cache_delete( $to_id, 'post_meta' );
+	}
+
+	/**
 	 * Get single debug options
 	 *
 	 * @since 1.1.4
@@ -2081,6 +2120,26 @@ class Cartflows_Helper {
 	 */
 	public static function set_analytics_flag( $key, $value = true, $force = false ) {
 		return self::set_analytics_flags( array( $key => $value ), $force );
+	}
+
+	/**
+	 * Record that Instant Layout was turned on for a funnel.
+	 *
+	 * Sets the first_instant_layout_enabled analytics flag. The funnel's "Enable Instant Layout" toggle also hides
+	 * the "try Instant Checkout" notice for the funnel and the site; creating a funnel from scratch does not.
+	 *
+	 * @since 3.4.0
+	 * @param int  $flow_id     Funnel ID.
+	 * @param bool $hide_notice Whether to hide the "try Instant Checkout" notice, as the toggle does. Default true.
+	 * @return void
+	 */
+	public static function record_instant_layout_enabled( $flow_id, $hide_notice = true ) {
+		if ( $hide_notice ) {
+			update_post_meta( $flow_id, 'wcf-instant-checkout-notice-skipped', 'yes' );
+			update_option( 'wcf-instant-checkout-notice-skipped', 'yes' );
+		}
+
+		self::set_analytics_flag( 'first_instant_layout_enabled' );
 	}
 
 	/**

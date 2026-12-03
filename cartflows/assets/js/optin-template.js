@@ -93,128 +93,6 @@
 		} );
 	};
 
-	const wcf_check_is_local_storage = function () {
-		const test = 'test';
-		try {
-			localStorage.setItem( test, test );
-			localStorage.removeItem( test );
-			return true;
-		} catch ( e ) {
-			return false;
-		}
-	};
-
-	const wcf_persistent_data = function () {
-		if ( 'yes' !== cartflows.allow_persistence ) {
-			return;
-		}
-
-		if ( false === wcf_check_is_local_storage() ) {
-			return;
-		}
-
-		const checkout_cust_form =
-			'form.woocommerce-checkout #customer_details';
-
-		const wcf_form_data = {
-			set() {
-				const checkout_data = [];
-				const checkout_form = $(
-					'form.woocommerce-checkout #customer_details'
-				);
-
-				localStorage.removeItem( 'cartflows_checkout_form' );
-
-				checkout_form
-					.find(
-						'input[type=text], select, input[type=email], input[type=tel]'
-					)
-					.each( function () {
-						checkout_data.push( {
-							name: this.name,
-							value: this.value,
-						} );
-					} );
-
-				// Fix the dutch address order.
-				fixDutchAddressOrder();
-
-				cartflows_checkout_form = JSON.stringify( checkout_data );
-				localStorage.setItem(
-					'cartflows_checkout_form',
-					cartflows_checkout_form
-				);
-			},
-			get() {
-				if (
-					localStorage.getItem( 'cartflows_checkout_form' ) !== null
-				) {
-					checkout_data = JSON.parse(
-						localStorage.getItem( 'cartflows_checkout_form' )
-					);
-
-					for ( let i = 0; i < checkout_data.length; i++ ) {
-						if (
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).hasClass( 'select2-hidden-accessible' )
-						) {
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).selectWoo( 'val', [ checkout_data[ i ].value ] );
-						} else {
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).val( checkout_data[ i ].value );
-						}
-					}
-				}
-			},
-		};
-
-		const fixDutchAddressOrder = function () {
-			const billing_country = $( '#billing_country' ).val();
-			const billing_address = $( '#billing_address_1' ).val();
-
-			if ( billing_country === 'NL' && billing_address ) {
-				const match_billing =
-					billing_address.match( /^(\d+\S*)\s+(.+)$/ );
-				if ( match_billing ) {
-					$( '#billing_address_1' ).val(
-						match_billing[ 2 ] + ' ' + match_billing[ 1 ]
-					);
-				}
-			}
-
-			const shipping_country = $( '#shipping_country' ).val();
-			const shipping_address = $( '#shipping_address_1' ).val();
-
-			if ( shipping_country === 'NL' && shipping_address ) {
-				const match_shipping =
-					shipping_address.match( /^(\d+\S*)\s+(.+)$/ );
-				if ( match_shipping ) {
-					$( '#shipping_address_1' ).val(
-						match_shipping[ 2 ] + ' ' + match_shipping[ 1 ]
-					);
-				}
-			}
-		};
-
-		wcf_form_data.get();
-
-		$(
-			checkout_cust_form + ' input, ' + checkout_cust_form + ' select'
-		).on( 'change', function () {
-			wcf_form_data.set();
-		} );
-	};
-
 	/**
 	 * Floating Labels Animation
 	 */
@@ -366,8 +244,6 @@
 	};
 
 	$( function () {
-		wcf_persistent_data();
-
 		wcf_custom_field_validation();
 
 		wcf_floating_labels();

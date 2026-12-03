@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use CartflowsAdmin\AdminCore\Api\ApiBase;
 use CartflowsAdmin\AdminCore\Inc\AdminHelper;
+use CartflowsAdmin\AdminCore\Inc\AiMcp;
 use CartflowsAdmin\AdminCore\Inc\GlobalSettings;
 
 /**
@@ -76,6 +77,9 @@ class CommonSettings extends ApiBase {
 		// switch reflects the correct on-state without changing what is persisted.
 		$legacy_admin_raw                  = get_option( 'cartflows-legacy-admin', 'disable' );
 		$options['cartflows-legacy-admin'] = in_array( $legacy_admin_raw, array( true, 1, '1', 'enable', 'yes' ), true ) ? 'enable' : 'disable';
+
+		// AI / MCP switches are stored as '1' / '0'; the toggle field reads 'enable' / 'disable'.
+		$options = array_merge( $options, AiMcp::get_toggle_values() );
 
 		return $options;
 	}

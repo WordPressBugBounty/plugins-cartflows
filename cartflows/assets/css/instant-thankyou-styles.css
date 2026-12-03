@@ -30,9 +30,10 @@ body.cartflows-instant-checkout .main-header--content {
 } */
 
 body.cartflows-instant-checkout .main-header--content .main-header--site-logo img {
-	/* height: 100%; */
 	width: auto;
-	/* object-fit: contain; */
+	height: 100%;
+	max-width: 100%;
+	object-fit: contain;
 }
 
 body.cartflows-instant-checkout .main-header--content .main-header--site-title {

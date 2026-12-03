@@ -110,13 +110,12 @@
 				'yes' === cartflows.field_validation.is_enabled
 			) {
 				const label_text = field_row.find( 'label' ).text();
-				field_wrap.after(
-					'<span class="wcf-field-required-error">' +
-						label_text.replace( /\*/g, '' ).trim() +
-						' ' +
-						cartflows.field_validation.error_msg +
-						'</span>'
-				);
+				// The label is decoded text, so insert it as text, never as HTML.
+				const error_wrap = $(
+					'<span class="wcf-field-required-error"></span>'
+				).text( label_text.replace( /\*/g, '' ).trim() + ' ' );
+				error_wrap.append( cartflows.field_validation.error_msg );
+				field_wrap.after( error_wrap );
 			} else {
 				field_row.find( '.wcf-field-required-error' ).remove();
 			}
@@ -209,141 +208,6 @@
 				field_wrap,
 				field_type
 			);
-		} );
-	};
-
-	const wcf_check_is_local_storage = function () {
-		const test = 'test';
-		try {
-			localStorage.setItem( test, test );
-			localStorage.removeItem( test );
-			return true;
-		} catch ( e ) {
-			return false;
-		}
-	};
-
-	const wcf_persistent_data = function () {
-		if ( 'yes' !== cartflows.allow_persistence ) {
-			return;
-		}
-
-		if ( false === wcf_check_is_local_storage() ) {
-			return;
-		}
-
-		const checkout_cust_form =
-			'form.woocommerce-checkout #customer_details';
-
-		const wcf_form_data = {
-			set() {
-				const checkout_data = [];
-				const checkout_form = $(
-					'form.woocommerce-checkout #customer_details'
-				);
-
-				localStorage.removeItem( 'cartflows_checkout_form' );
-
-				checkout_form
-					.find(
-						'input[type=text], select, input[type=email], input[type=tel]'
-					)
-					.each( function () {
-						checkout_data.push( {
-							name: this.name,
-							value: this.value,
-						} );
-					} );
-
-				// Fix the dutch address order.
-				fixDutchAddressOrder();
-
-				cartflows_checkout_form = JSON.stringify( checkout_data );
-				localStorage.setItem(
-					'cartflows_checkout_form',
-					cartflows_checkout_form
-				);
-			},
-			get() {
-				// If the URL carries checkout pre-fill params (billing_* / shipping_*),
-				// let the PHP-rendered values stand — do not overwrite with stale
-				// localStorage data from a previous visit.
-				const urlSearch = new URLSearchParams( window.location.search );
-				const hasPrefillParams = Array.from( urlSearch.keys() ).some(
-					( k ) =>
-						k.startsWith( 'billing_' ) ||
-						k.startsWith( 'shipping_' )
-				);
-				if ( hasPrefillParams ) {
-					return;
-				}
-
-				if (
-					localStorage.getItem( 'cartflows_checkout_form' ) !== null
-				) {
-					checkout_data = JSON.parse(
-						localStorage.getItem( 'cartflows_checkout_form' )
-					);
-
-					for ( let i = 0; i < checkout_data.length; i++ ) {
-						if (
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).hasClass( 'select2-hidden-accessible' )
-						) {
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).selectWoo( 'val', [ checkout_data[ i ].value ] );
-						} else {
-							$(
-								'form.woocommerce-checkout [name=' +
-									checkout_data[ i ].name +
-									']'
-							).val( checkout_data[ i ].value );
-						}
-					}
-				}
-			},
-		};
-
-		const fixDutchAddressOrder = function () {
-			const billing_country = $( '#billing_country' ).val();
-			const billing_address = $( '#billing_address_1' ).val();
-
-			if ( billing_country === 'NL' && billing_address ) {
-				const match_billing =
-					billing_address.match( /^(\d+\S*)\s+(.+)$/ );
-				if ( match_billing ) {
-					$( '#billing_address_1' ).val(
-						match_billing[ 2 ] + ' ' + match_billing[ 1 ]
-					);
-				}
-			}
-
-			const shipping_country = $( '#shipping_country' ).val();
-			const shipping_address = $( '#shipping_address_1' ).val();
-
-			if ( shipping_country === 'NL' && shipping_address ) {
-				const match_shipping =
-					shipping_address.match( /^(\d+\S*)\s+(.+)$/ );
-				if ( match_shipping ) {
-					$( '#shipping_address_1' ).val(
-						match_shipping[ 2 ] + ' ' + match_shipping[ 1 ]
-					);
-				}
-			}
-		};
-
-		wcf_form_data.get();
-
-		$(
-			checkout_cust_form + ' input, ' + checkout_cust_form + ' select'
-		).on( 'change', function () {
-			wcf_form_data.set();
 		} );
 	};
 
@@ -913,8 +777,6 @@
 	};
 
 	$( function () {
-		wcf_persistent_data();
-
 		wcf_update_checkout_on_return();
 
 		wcf_custom_field_validation();

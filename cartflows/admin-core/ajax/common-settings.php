@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use CartflowsAdmin\AdminCore\Ajax\AjaxBase;
 use CartflowsAdmin\AdminCore\Inc\AdminHelper;
+use CartflowsAdmin\AdminCore\Inc\AiMcp;
 
 /**
  * Class Flows.
@@ -161,6 +162,10 @@ class CommonSettings extends AjaxBase {
 
 			case 'global_scripts':
 				$this->save_global_scripts_settings();
+				break;
+
+			case 'ai_mcp':
+				AiMcp::save_switches( wp_unslash( $_POST ) ); //phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Each switch is sanitized in AiMcp::save_switches().
 				break;
 
 			default:

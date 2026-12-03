@@ -680,7 +680,7 @@ class Importer extends AjaxBase {
 
 		// Enable the Instant Layout for the flow for all page builders if the funnel is created from scratch.
 		update_post_meta( $flow_id, 'instant-layout-style', 'yes' );
-		\Cartflows_Helper::set_analytics_flag( 'first_instant_layout_enabled' );
+		\Cartflows_Helper::record_instant_layout_enabled( $flow_id, false );
 
 		// Track funnel creation method for analytics.
 		// $creation_method was captured and persisted as post meta before wp_insert_post above.

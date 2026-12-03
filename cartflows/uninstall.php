@@ -48,6 +48,13 @@ if ( 'enable' === $is_delete ) {
 		'cf_analytics_installed_time',
 		'cf_usage_optin',
 		'cartflows_delete_plugin_data',
+
+		// AI / MCP switches; the Pro one is saved from the CartFlows settings tab.
+		'cartflows_abilities_api_enabled',
+		'cartflows_abilities_api_edit',
+		'cartflows_abilities_api_write',
+		'cartflows_pro_abilities_api_write',
+
 		'wcf-instant-checkout-notice-skipped',
 		'nps-survey-cartflows',
 	);

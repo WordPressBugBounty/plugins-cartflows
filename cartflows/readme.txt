@@ -2,8 +2,8 @@
 Contributors: sujaypawar, wpcrafter
 Tags: woocommerce, sales funnels, upsell, order bump, lead generation
 Requires at least: 5.8
-Tested up to: 7.1
-Stable tag: 3.3.4
+Tested up to: 7.2
+Stable tag: 3.4.0
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -403,6 +403,27 @@ We take plugin security extremely seriously. If you discover a vulnerability, pl
 4. Quickly re-arrange the steps.
 
 == Changelog ==
+
+= Version 3.4.0 - Wednesday, 2nd December 2026 =
+* New: Added an AI & MCP settings tab with a master switch for the CartFlows abilities and a separate switch for the abilities that make changes. Every ability is also available as an MCP tool.
+* New: Added abilities to read and update the checkout design, form headings and checkout fields.
+* Improvement: The create-flow and create-step abilities now build funnels and steps the same way the admin does, and can turn on Instant Layout.
+* Improvement: Instant Layout no longer fills blank checkout fields with example values.
+* Fix: Fixed the saved billing and shipping address not filling in after logging in on the checkout with Smart Login or the inline login.
+* Fix: Fixed the opt-in form showing details saved by a previous visitor on the same browser.
+* Fix: Fixed edit links, landing page links, error results, calls without input and stats dates in the abilities.
+* Fix: Fixed the Snapchat purchase and thank-you page events not sending the order items.
+* Fix: Fixed a PHP warning in the Snapchat tracking data when an order bump is added.
+* Fix: Fixed pixel events sending &amp; in category names and the coupon as a list.
+* Fix: Fixed cloned steps and funnels keeping stale settings because the meta cache was not cleared.
+* Fix: Fixed deleted archived A/B test variations ignoring their hide setting.
+* Fix: Fixed no error being shown when duplicating or deleting a step is refused.
+* Fix: Fixed the Instant Layout checkout loading in Quirks Mode.
+* Fix: Fixed the Instant Layout header logo being squashed on mobile.
+* Fix: Fixed the product title overlapping in the Checkout Offer preview.
+* Security Fix: Hardened the security of the plugin reported by PatchStack.
+* Security Fix: The TikTok thank-you page event now reads the order only when the order key matches.
+* Security Fix: Steps can now be duplicated, renamed, edited or deleted only by users who can edit their funnel.
 
 = Version 3.3.4 - Friday, 20th November 2026 =
 * Security Fix: Hardened the security of the plugin reported by PatchStack.

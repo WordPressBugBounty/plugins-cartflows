@@ -55,6 +55,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(
 						'status'   => array(
 							'type'        => 'string',
@@ -142,8 +143,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->list_flows( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://flows',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -244,8 +244,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_flow( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://flows/{id}',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -325,8 +324,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_step( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/{id}',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -344,13 +342,14 @@ class Cartflows_Ability_Config {
 			// Get funnel analytics.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'get-flow-stats' => array(
 				'label'               => __( 'Get funnel analytics', 'cartflows' ),
-				'description'         => __( 'Returns revenue and order analytics for CartFlows funnels within a date range. Optionally filter by a specific funnel ID. Returns totals, per-date breakdowns, and the 4 most recent orders. Requires WooCommerce.', 'cartflows' ),
+				'description'         => __( 'Returns revenue and order analytics for CartFlows funnels within a date range. Optionally filter by a specific funnel ID. Returns totals, per-date breakdowns, and the 4 most recent completed or processing orders of the same funnel and date range. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
 				'permission_callback' => function () use ( $cf ) {
 					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(
 						'date_from' => array(
 							'type'        => 'string',
@@ -380,7 +379,7 @@ class Cartflows_Ability_Config {
 						),
 						'recent_orders' => array(
 							'type'        => 'array',
-							'description' => __( 'The 4 most recent CartFlows orders.', 'cartflows' ),
+							'description' => __( 'The 4 most recent completed or processing orders of the funnel (or of all funnels) in the date range. Customer name and email are empty unless the user can edit orders.', 'cartflows' ),
 							'items'       => array(
 								'type'       => 'object',
 								'properties' => array(
@@ -392,9 +391,9 @@ class Cartflows_Ability_Config {
 										'type'        => 'string',
 										'description' => __( 'Customer full name.', 'cartflows' ),
 									),
+									// No 'format' => 'email': an order without a billing email would fail the whole response's output check.
 									'customer_email' => array(
 										'type'        => 'string',
-										'format'      => 'email',
 										'description' => __( 'Customer email.', 'cartflows' ),
 									),
 									'order_total'    => array(
@@ -417,8 +416,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_flow_stats( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://analytics/flow-stats',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -438,11 +436,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Publish funnel', 'cartflows' ),
 				'description'         => __( 'Sets a CartFlows funnel to published (active) status, making it and all its steps visible to visitors. Use to activate a funnel that is ready to go live.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -495,11 +491,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Unpublish funnel', 'cartflows' ),
 				'description'         => __( 'Sets a CartFlows funnel to draft (inactive) status, hiding it and all its steps from visitors. Use to temporarily disable a funnel without deleting it.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -552,11 +546,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Clone funnel', 'cartflows' ),
 				'description'         => __( 'Creates a full duplicate of a CartFlows funnel, including all its steps and their settings. The new funnel is titled "[Original Title] Clone". Use to create a variation or template-based copy of an existing funnel.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -622,11 +614,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Trash funnel', 'cartflows' ),
 				'description'         => __( 'Moves a CartFlows funnel and all its steps to the WordPress trash. The funnel can be restored using restore-flow. Prefer this over permanent deletion.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -678,13 +668,11 @@ class Cartflows_Ability_Config {
 			// Restore a funnel from trash.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'restore-flow' => array(
 				'label'               => __( 'Restore funnel from trash', 'cartflows' ),
-				'description'         => __( 'Restores a trashed CartFlows funnel and all its steps back to their previous published/draft status. Use to undo a trash-flow operation.', 'cartflows' ),
+				'description'         => __( 'Restores a trashed CartFlows funnel and its steps. WordPress restores them as drafts, so call publish-flow to make the funnel live again. Returns the funnel\'s status after the restore. Use to undo a trash-flow operation.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -721,7 +709,7 @@ class Cartflows_Ability_Config {
 						'priority'        => 2.0,
 						'readOnlyHint'    => false,
 						'destructiveHint' => false,
-						'idempotentHint'  => true,
+						'idempotentHint'  => false,
 						'openWorldHint'   => false,
 					),
 					'show_in_rest' => true,
@@ -736,57 +724,64 @@ class Cartflows_Ability_Config {
 			// Flows — CRUD / Update
 			// ============================================================
 
-			// Update a funnel's title and/or slug.
+			// Update a funnel's title, slug and/or Instant Layout.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'update-flow' => array(
 				'label'               => __( 'Update funnel', 'cartflows' ),
-				'description'         => __( 'Updates a CartFlows funnel\'s title and optionally its URL slug. Use to rename a funnel or change its permalink.', 'cartflows' ),
+				'description'         => __( 'Updates a CartFlows funnel\'s title, URL slug and Instant Layout setting. Only the fields sent are changed. Set instant_layout to "no" to show the page builder design of the checkout, upsell/downsell and thank you steps instead of CartFlows\' Instant Layout. Use to rename a funnel, change its permalink or switch its layout.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
-					'required'   => array( 'id', 'title' ),
+					'required'   => array( 'id' ),
 					'properties' => array(
-						'id'    => array(
+						'id'             => array(
 							'type'        => 'integer',
 							'description' => __( 'The funnel ID to update.', 'cartflows' ),
 						),
-						'title' => array(
+						'title'          => array(
 							'type'        => 'string',
-							'description' => __( 'New funnel title.', 'cartflows' ),
+							'description' => __( 'New funnel title. Leave out to keep the current title.', 'cartflows' ),
 						),
-						'slug'  => array(
+						'slug'           => array(
 							'type'        => 'string',
 							'default'     => '',
 							'description' => __( 'New URL slug (optional). Leave empty to keep current slug.', 'cartflows' ),
+						),
+						'instant_layout' => array(
+							'type'        => 'string',
+							'enum'        => array( 'yes', 'no' ),
+							'description' => __( 'Instant Layout for the checkout, upsell/downsell and thank you steps: "yes" renders CartFlows\' own layout, "no" shows the page content designed in a page builder. Leave out to keep the current setting.', 'cartflows' ),
 						),
 					),
 				),
 				'output_schema'       => array(
 					'type'       => 'object',
 					'properties' => array(
-						'id'       => array(
+						'id'             => array(
 							'type'        => 'integer',
 							'description' => __( 'Funnel ID.', 'cartflows' ),
 						),
-						'title'    => array(
+						'title'          => array(
 							'type'        => 'string',
 							'description' => __( 'Updated title.', 'cartflows' ),
 						),
-						'slug'     => array(
+						'slug'           => array(
 							'type'        => 'string',
 							'description' => __( 'Updated slug.', 'cartflows' ),
 						),
-						'url_edit' => array(
+						'instant_layout' => array(
+							'type'        => 'string',
+							'description' => __( 'Whether Instant Layout is on: "yes" or "no".', 'cartflows' ),
+						),
+						'url_edit'       => array(
 							'type'        => 'string',
 							'format'      => 'uri',
 							'description' => __( 'Admin edit URL.', 'cartflows' ),
 						),
-						'message'  => array(
+						'message'        => array(
 							'type'        => 'string',
 							'description' => __( 'Result message.', 'cartflows' ),
 						),
@@ -820,11 +815,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Reorder funnel steps', 'cartflows' ),
 				'description'         => __( 'Changes the display order of steps within a CartFlows funnel. Provide the complete ordered array of step IDs. Call get-flow first to retrieve the current step IDs.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -970,11 +963,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Clone step', 'cartflows' ),
 				'description'         => __( 'Creates a duplicate of a CartFlows step within the same funnel, copying all content and settings. The new step is titled "[Original Title] Clone". Use to create a variation of an existing step for A/B testing or reuse.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1047,11 +1038,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update step title', 'cartflows' ),
 				'description'         => __( 'Renames a CartFlows step. Use when setting up a new funnel or correcting step names.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_edit',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_edit', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1117,6 +1106,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(),
 				),
 				'output_schema'       => array(
@@ -1147,8 +1137,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_general_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://settings/general',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1169,6 +1158,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(),
 				),
 				'output_schema'       => array(
@@ -1196,8 +1186,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_store_checkout( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://settings/store-checkout',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1218,6 +1207,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(),
 				),
 				'output_schema'       => array(
@@ -1240,8 +1230,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_permalink_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://settings/permalink',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1262,6 +1251,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(
 						'integration' => array(
 							'type'        => 'string',
@@ -1303,8 +1293,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_integration_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://settings/integrations',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1324,11 +1313,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update general settings', 'cartflows' ),
 				'description'         => __( 'Updates CartFlows general settings: default page builder, global checkout page, override_global_checkout flag, and disallow_indexing flag. Only fields that are provided are updated; omitted fields retain their current values. Use get-general-settings first to inspect current values.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1391,11 +1378,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update permalink settings', 'cartflows' ),
 				'description'         => __( 'Updates CartFlows URL slug settings for flows and steps. Forces a permalink flush after saving so changes take effect immediately. Use get-permalink-settings first to inspect current values before updating.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1508,13 +1493,20 @@ class Cartflows_Ability_Config {
 							'type'        => 'object',
 							'description' => __( 'Product images, cart editing toggles.', 'cartflows' ),
 						),
+						'design'            => array(
+							'type'        => 'object',
+							'description' => __( 'Design settings, keyed like the update-checkout-design input.', 'cartflows' ),
+						),
+						'form_headings'     => array(
+							'type'        => 'object',
+							'description' => __( 'Form headings, keyed like the update-checkout-form-headings input.', 'cartflows' ),
+						),
 					),
 				),
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_checkout_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/checkout/{id}/settings',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1596,8 +1588,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_checkout_products( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/checkout/{id}/products',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1647,6 +1638,10 @@ class Cartflows_Ability_Config {
 							'type'        => 'object',
 							'description' => __( 'Shipping field configuration keyed by field name.', 'cartflows' ),
 						),
+						'field_editor'    => array(
+							'type'        => 'string',
+							'description' => __( 'Whether the custom field editor is on (yes/no). While off, the checkout shows the WooCommerce default fields.', 'cartflows' ),
+						),
 						'form_settings'   => array(
 							'type'        => 'object',
 							'description' => __( 'Form-level toggles.', 'cartflows' ),
@@ -1656,8 +1651,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_checkout_fields( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/checkout/{id}/fields',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -1677,11 +1671,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update checkout products', 'cartflows' ),
 				'description'         => __( 'Sets or replaces the products assigned to a checkout step. Each product entry specifies a WooCommerce product ID, quantity, and optional discount. Requires WooCommerce. Use to configure which products are pre-loaded into the cart when a customer visits the checkout.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1768,11 +1760,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update checkout layout', 'cartflows' ),
 				'description'         => __( 'Changes the checkout skin/layout for a step. Available Free layouts: modern-checkout, modern-one-column, one-column, two-column. Pro-only layouts (two-step, multistep-checkout) are not available through this ability. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1804,6 +1794,10 @@ class Cartflows_Ability_Config {
 							'type'        => 'string',
 							'description' => __( 'Result message.', 'cartflows' ),
 						),
+						'notice'  => array(
+							'type'        => 'string',
+							'description' => __( 'Present when the saved change may not show on the checkout, with the reason.', 'cartflows' ),
+						),
 					),
 				),
 				'execute_callback'    => function ( $input ) use ( $cf ) {
@@ -1830,11 +1824,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update place order button', 'cartflows' ),
 				'description'         => __( 'Configures the checkout Place Order button: text, lock icon toggle, and price display toggle. Only provided fields are updated; omitted fields retain their current values. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -1909,11 +1901,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update checkout form settings', 'cartflows' ),
 				'description'         => __( 'Toggles form-level settings on a checkout step: coupon field, collapsible coupon, additional fields, collapsible order note, ship-to-different-address, Google address autocomplete, product images in order review, and cart editing. Only provided fields are updated. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2001,6 +1991,262 @@ class Cartflows_Ability_Config {
 				),
 			),
 
+			// Update checkout design.
+			CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-design' => array(
+				'label'               => __( 'Update checkout design', 'cartflows' ),
+				'description'         => __( 'Changes the look of a checkout step: primary color, fonts, heading color, input field style and colors, button size and colors, and section background. Only provided fields are updated. Send an empty string to a color or font to reset it to the default. Any change turns on design_settings unless it is sent, because the checkout ignores these settings while it is off. Setting any heading, field, button or section style turns on advanced options unless advanced_options is sent. Setting a padding sets that size to custom unless the size is sent. Fonts take a system or Google font name, such as Helvetica or Roboto. Requires WooCommerce.', 'cartflows' ),
+				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
+				'permission_callback' => function () use ( $cf ) {
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
+				},
+				'input_schema'        => array(
+					'type'       => 'object',
+					'required'   => array( 'step_id' ),
+					'properties' => array_merge(
+						array(
+							'step_id' => array(
+								'type'        => 'integer',
+								'description' => __( 'The checkout step ID.', 'cartflows' ),
+							),
+						),
+						self::checkout_design_properties()
+					),
+				),
+				'output_schema'       => array(
+					'type'       => 'object',
+					'properties' => array(
+						'step_id' => array(
+							'type'        => 'integer',
+							'description' => __( 'Step ID.', 'cartflows' ),
+						),
+						'design'  => array(
+							'type'        => 'object',
+							'description' => __( 'All design settings after the update.', 'cartflows' ),
+						),
+						'message' => array(
+							'type'        => 'string',
+							'description' => __( 'Result message.', 'cartflows' ),
+						),
+					),
+				),
+				'execute_callback'    => function ( $input ) use ( $cf ) {
+					return $cf->update_checkout_design( $input );
+				},
+				'meta'                => self::tool_meta(
+					array(
+						'priority'        => 2.0,
+						'readOnlyHint'    => false,
+						'destructiveHint' => false,
+						'idempotentHint'  => true,
+						'openWorldHint'   => false,
+					)
+				),
+			),
+
+			// Update checkout form headings.
+			CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-form-headings' => array(
+				'label'               => __( 'Update checkout form headings', 'cartflows' ),
+				'description'         => __( 'Changes the section headings of a checkout step (billing details, shipping details, your order, customer information, payment) and the field validation error message. Only provided fields are updated. Send an empty string to a heading to reset it to the default. Customer information and payment headings show only on the Modern Checkout skin. Requires WooCommerce.', 'cartflows' ),
+				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
+				'permission_callback' => function () use ( $cf ) {
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
+				},
+				'input_schema'        => array(
+					'type'       => 'object',
+					'required'   => array( 'step_id' ),
+					'properties' => array(
+						'step_id'                 => array(
+							'type'        => 'integer',
+							'description' => __( 'The checkout step ID.', 'cartflows' ),
+						),
+						'billing_details_text'    => array(
+							'type'        => 'string',
+							'description' => __( 'Billing details heading. Default: "Billing details".', 'cartflows' ),
+						),
+						'shipping_details_text'   => array(
+							'type'        => 'string',
+							'description' => __( 'Shipping details heading. Default: "Ship to a different address?".', 'cartflows' ),
+						),
+						'your_order_text'         => array(
+							'type'        => 'string',
+							'description' => __( 'Order summary heading. Default: "Your order".', 'cartflows' ),
+						),
+						'customer_info_text'      => array(
+							'type'        => 'string',
+							'description' => __( 'Customer information heading (Modern Checkout only). Default: "Customer information".', 'cartflows' ),
+						),
+						'payment_text'            => array(
+							'type'        => 'string',
+							'description' => __( 'Payment heading (Modern Checkout only). Default: "Payment".', 'cartflows' ),
+						),
+						'show_validation_message' => array(
+							'type'        => 'string',
+							'enum'        => array( 'yes', 'no' ),
+							'description' => __( 'Show an error message next to a required field the customer left empty.', 'cartflows' ),
+						),
+						'validation_message'      => array(
+							'type'        => 'string',
+							'description' => __( 'Field validation error message. Default: "is required".', 'cartflows' ),
+						),
+					),
+				),
+				'output_schema'       => array(
+					'type'       => 'object',
+					'properties' => array(
+						'step_id'  => array(
+							'type'        => 'integer',
+							'description' => __( 'Step ID.', 'cartflows' ),
+						),
+						'headings' => array(
+							'type'        => 'object',
+							'description' => __( 'All form headings after the update.', 'cartflows' ),
+						),
+						'message'  => array(
+							'type'        => 'string',
+							'description' => __( 'Result message.', 'cartflows' ),
+						),
+					),
+				),
+				'execute_callback'    => function ( $input ) use ( $cf ) {
+					return $cf->update_checkout_form_headings( $input );
+				},
+				'meta'                => self::tool_meta(
+					array(
+						'priority'        => 2.0,
+						'readOnlyHint'    => false,
+						'destructiveHint' => false,
+						'idempotentHint'  => true,
+						'openWorldHint'   => false,
+					)
+				),
+			),
+
+			// Update checkout form fields.
+			CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-fields' => array(
+				'label'               => __( 'Update checkout form fields', 'cartflows' ),
+				'description'         => __( 'Edits the existing billing or shipping fields of a checkout step: label, placeholder, default value, width, enabled, required and collapsible, and their order. Fields left out keep their settings. Field changes turn on the custom field editor unless field_editor is sent, because the checkout ignores them while it is off. Does not add or delete fields. Use get-checkout-fields first to see the field keys. Requires WooCommerce.', 'cartflows' ),
+				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
+				'permission_callback' => function () use ( $cf ) {
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
+				},
+				'input_schema'        => array(
+					'type'       => 'object',
+					'required'   => array( 'step_id', 'field_type' ),
+					'properties' => array(
+						'step_id'      => array(
+							'type'        => 'integer',
+							'description' => __( 'The checkout step ID.', 'cartflows' ),
+						),
+						'field_type'   => array(
+							'type'        => 'string',
+							'enum'        => array( 'billing', 'shipping' ),
+							'description' => __( 'Which field group to edit.', 'cartflows' ),
+						),
+						'fields'       => array(
+							'type'        => 'array',
+							'description' => __( 'Changes to individual fields. Each entry needs the field key and only the settings to change.', 'cartflows' ),
+							'items'       => array(
+								'type'       => 'object',
+								'required'   => array( 'key' ),
+								'properties' => array(
+									'key'         => array(
+										'type'        => 'string',
+										'description' => __( 'Field key, e.g. billing_company.', 'cartflows' ),
+									),
+									'label'       => array(
+										'type'        => 'string',
+										'description' => __( 'Field label. Allows the HTML a post allows, such as a link; scripts and other tags are removed.', 'cartflows' ),
+									),
+									'placeholder' => array(
+										'type'        => 'string',
+										'description' => __( 'Field placeholder. Plain text; HTML tags are removed.', 'cartflows' ),
+									),
+									'default'     => array(
+										'type'        => 'string',
+										'description' => __( 'Default value. Plain text; HTML tags are removed.', 'cartflows' ),
+									),
+									'width'       => array(
+										'type'        => 'integer',
+										'enum'        => array( 33, 50, 100 ),
+										'description' => __( 'Field width in percent.', 'cartflows' ),
+									),
+									'enabled'     => array(
+										'type'        => 'string',
+										'enum'        => array( 'yes', 'no' ),
+										'description' => __( 'Show the field. A hidden field is never required.', 'cartflows' ),
+									),
+									'required'    => array(
+										'type'        => 'string',
+										'enum'        => array( 'yes', 'no' ),
+										'description' => __( 'Make the field required.', 'cartflows' ),
+									),
+									'optimized'   => array(
+										'type'        => 'string',
+										'enum'        => array( 'yes', 'no' ),
+										'description' => __( 'Collapse the field behind an "Add" link. Applies only to optional fields.', 'cartflows' ),
+									),
+								),
+							),
+						),
+						'order'        => array(
+							'type'        => 'array',
+							'description' => __( 'Field keys in the new display order. Keys left out follow in their current order.', 'cartflows' ),
+							'items'       => array( 'type' => 'string' ),
+						),
+						'field_editor' => array(
+							'type'        => 'string',
+							'enum'        => array( 'yes', 'no' ),
+							'description' => __( 'Turn the custom field editor on or off. Off shows the WooCommerce default fields.', 'cartflows' ),
+						),
+					),
+				),
+				'output_schema'       => array(
+					'type'       => 'object',
+					'properties' => array(
+						'step_id'      => array(
+							'type'        => 'integer',
+							'description' => __( 'Step ID.', 'cartflows' ),
+						),
+						'field_type'   => array(
+							'type'        => 'string',
+							'description' => __( 'Edited field group.', 'cartflows' ),
+						),
+						'field_editor' => array(
+							'type'        => 'string',
+							'description' => __( 'Whether the custom field editor is on (yes/no).', 'cartflows' ),
+						),
+						'fields'       => array(
+							'type'        => 'array',
+							'description' => __( 'Fields of the group in display order.', 'cartflows' ),
+							'items'       => array( 'type' => 'object' ),
+						),
+						'message'      => array(
+							'type'        => 'string',
+							'description' => __( 'Result message.', 'cartflows' ),
+						),
+						'notice'       => array(
+							'type'        => 'string',
+							'description' => __( 'Present when the saved change may not show on the checkout, with the reason.', 'cartflows' ),
+						),
+					),
+				),
+				'execute_callback'    => function ( $input ) use ( $cf ) {
+					return $cf->update_checkout_fields( $input );
+				},
+				'meta'                => self::tool_meta(
+					array(
+						'priority'        => 2.0,
+						'readOnlyHint'    => false,
+						'destructiveHint' => false,
+						'idempotentHint'  => true,
+						'openWorldHint'   => false,
+					)
+				),
+			),
+
 			// ============================================================
 			// Thank You — Configuration / Read
 			// ============================================================
@@ -2055,8 +2301,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_thankyou_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/thankyou/{id}/settings',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2076,11 +2321,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update thank you layout', 'cartflows' ),
 				'description'         => __( 'Changes the thank you page skin/layout for a step. Available layouts: legacy-tq-layout (classic table-based) or modern-tq-layout (styled modern design). Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2138,11 +2381,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update thank you sections', 'cartflows' ),
 				'description'         => __( 'Toggles visibility of order sections on a thank you step: order overview, order details, billing details, and shipping details. Only provided fields are updated; omitted fields retain their current values. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2215,11 +2456,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update thank you redirect', 'cartflows' ),
 				'description'         => __( 'Configures post-purchase redirect on a thank you step. When enabled, visitors are redirected to the specified URL instead of seeing the thank you page. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2283,17 +2522,16 @@ class Cartflows_Ability_Config {
 			// Update thank you custom text.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'update-thankyou-custom-text' => array(
 				'label'               => __( 'Update thank you custom text', 'cartflows' ),
-				'description'         => __( 'Sets the custom message text displayed on a thank you page. This replaces the default WooCommerce "Thank you. Your order has been received." message. Requires WooCommerce.', 'cartflows' ),
+				'description'         => __( 'Sets the custom message text displayed on a thank you page. This replaces the default WooCommerce "Thank you. Your order has been received." message. Send an empty text to show the default message again. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
-					'required'   => array( 'step_id', 'text' ),
+					// text is checked in the callback: the required-field check would turn away the empty string that resets it.
+					'required'   => array( 'step_id' ),
 					'properties' => array(
 						'step_id' => array(
 							'type'        => 'integer',
@@ -2301,7 +2539,7 @@ class Cartflows_Ability_Config {
 						),
 						'text'    => array(
 							'type'        => 'string',
-							'description' => __( 'Custom thank you page message text. Supports shortcodes.', 'cartflows' ),
+							'description' => __( 'Custom thank you page message text. Supports shortcodes. Send an empty string to show the default WooCommerce message.', 'cartflows' ),
 						),
 					),
 				),
@@ -2387,8 +2625,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_optin_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/optin/{id}/settings',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2408,11 +2645,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update optin product', 'cartflows' ),
 				'description'         => __( 'Sets the WooCommerce product assigned to an optin step. The product must be a Simple, Virtual, and Free (price = 0) product. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2473,11 +2708,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update optin button text', 'cartflows' ),
 				'description'         => __( 'Changes the submit button text on an optin form. Use to customize the call-to-action, for example "Get Started" or "Subscribe Now". Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2534,11 +2767,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update optin pass fields', 'cartflows' ),
 				'description'         => __( 'Configures whether optin form fields are passed as URL query parameters to the next funnel step. When enabled, specify which fields to pass (e.g. first_name, last_name, email). Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2645,8 +2876,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_landing_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://steps/landing/{id}/settings',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2671,6 +2901,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(),
 				),
 				'output_schema'       => array(
@@ -2694,8 +2925,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_email_report_settings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://settings/email-report',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2711,11 +2941,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update email report settings', 'cartflows' ),
 				'description'         => __( 'Toggles the weekly email report on or off and/or updates the list of recipient email addresses. The ActionScheduler cron is automatically managed by the module. Does not require WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -2823,8 +3051,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->get_product_flow_mapping( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://woo-dynamic-flow/mapping/{product_id}',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2845,6 +3072,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(
 						'paged'    => array(
 							'type'        => 'integer',
@@ -2911,8 +3139,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->list_product_flow_mappings( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://woo-dynamic-flow/mappings',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -2928,11 +3155,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Update product flow mapping', 'cartflows' ),
 				'description'         => __( 'Sets or clears the CartFlows flow mapping on a WooCommerce product. When a flow is mapped, adding the product to cart redirects the customer to that flow. Set flow_id to 0 to clear the mapping. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -3003,46 +3228,54 @@ class Cartflows_Ability_Config {
 			// Create a new empty funnel.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'create-flow' => array(
 				'label'               => __( 'Create funnel', 'cartflows' ),
-				'description'         => __( 'Creates a new empty CartFlows funnel with the given title and optional status. The funnel is created with no steps — use create-step to add steps after creation. Use to start building a funnel from scratch.', 'cartflows' ),
+				'description'         => __( 'Creates a new empty CartFlows funnel with the given title and optional status. The funnel is created with no steps — use create-step to add steps after creation. Instant Layout is on by default, as for a funnel created from scratch in the admin: checkout, upsell/downsell and thank you steps render CartFlows\' own layout without page builder content, and content written to those pages is not shown. Set instant_layout to "no" when those pages will be designed in a page builder. Use to start building a funnel from scratch.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
 					'required'   => array( 'title' ),
 					'properties' => array(
-						'title'  => array(
+						'title'          => array(
 							'type'        => 'string',
 							'description' => __( 'The funnel title.', 'cartflows' ),
 						),
-						'status' => array(
+						'status'         => array(
 							'type'        => 'string',
 							'enum'        => array( 'draft', 'publish' ),
 							'default'     => 'draft',
 							'description' => __( 'Post status for the new funnel.', 'cartflows' ),
+						),
+						'instant_layout' => array(
+							'type'        => 'string',
+							'enum'        => array( 'yes', 'no' ),
+							'default'     => 'yes',
+							'description' => __( 'Instant Layout for the checkout, upsell/downsell and thank you steps: "yes" renders CartFlows\' own layout, "no" shows the page content designed in a page builder.', 'cartflows' ),
 						),
 					),
 				),
 				'output_schema'       => array(
 					'type'       => 'object',
 					'properties' => array(
-						'flow_id'  => array(
+						'flow_id'        => array(
 							'type'        => 'integer',
 							'description' => __( 'New funnel ID.', 'cartflows' ),
 						),
-						'title'    => array(
+						'title'          => array(
 							'type'        => 'string',
 							'description' => __( 'Funnel title.', 'cartflows' ),
 						),
-						'status'   => array(
+						'status'         => array(
 							'type'        => 'string',
 							'description' => __( 'Funnel post status.', 'cartflows' ),
 						),
-						'edit_url' => array(
+						'instant_layout' => array(
+							'type'        => 'string',
+							'description' => __( 'Whether Instant Layout is on: "yes" or "no".', 'cartflows' ),
+						),
+						'edit_url'       => array(
 							'type'        => 'string',
 							'format'      => 'uri',
 							'description' => __( 'Admin edit URL for the new funnel.', 'cartflows' ),
@@ -3071,13 +3304,11 @@ class Cartflows_Ability_Config {
 			// Create a new step and attach it to a funnel.
 			CARTFLOWS_ABILITY_API_NAMESPACE . 'create-step' => array(
 				'label'               => __( 'Create step', 'cartflows' ),
-				'description'         => __( 'Creates a new CartFlows step and attaches it to an existing funnel. Free step types: landing, checkout, optin, thankyou. Upsell and downsell steps require CartFlows Pro. The step is published immediately and appended to the funnel\'s step list.', 'cartflows' ),
+				'description'         => __( 'Creates a new CartFlows step and attaches it to an existing funnel. Free step types: landing, checkout, optin, thankyou. Upsell and downsell steps require CartFlows Pro. The step is published immediately and appended to the funnel\'s step list. It starts with no page content: checkout and thank you steps render through Instant Layout when the funnel has it on (create-flow turns it on by default), while landing and optin steps need content added in a page builder.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -3157,6 +3388,7 @@ class Cartflows_Ability_Config {
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
+					'default'    => array(),
 					'properties' => array(
 						'type'         => array(
 							'type'        => 'string',
@@ -3272,8 +3504,7 @@ class Cartflows_Ability_Config {
 				'execute_callback'    => function ( $input ) use ( $cf ) {
 					return $cf->list_flow_templates( $input );
 				},
-				'meta'                => self::resource_meta(
-					'cartflows://templates',
+				'meta'                => self::tool_meta(
 					array(
 						'priority'        => 1.0,
 						'readOnlyHint'    => true,
@@ -3293,11 +3524,9 @@ class Cartflows_Ability_Config {
 				'label'               => __( 'Import flow template', 'cartflows' ),
 				'description'         => __( 'Imports a flow template from the CartFlows cloud library by template ID. Creates a new funnel with all steps from the template. Upsell/downsell steps are skipped if CartFlows Pro is not active. Use list-flow-templates first to browse available templates. Requires WooCommerce.', 'cartflows' ),
 				'category'            => 'cartflows',
+				'gate_option'         => 'cartflows_abilities_api_write',
 				'permission_callback' => function () use ( $cf ) {
-					return (
-						get_option( 'cartflows_abilities_api_write', true ) &&
-						$cf->permission_callback( 'cartflows_manage_flows_steps' )
-					);
+					return $cf->permission_callback( 'cartflows_manage_flows_steps' );
 				},
 				'input_schema'        => array(
 					'type'       => 'object',
@@ -3397,24 +3626,120 @@ class Cartflows_Ability_Config {
 	}
 
 	/**
-	 * Build the meta array for an ability exposed as an MCP resource.
+	 * Meta for a read ability, exposed as an MCP tool: MCP Adapter's discover-abilities lists
+	 * only tools, and it passes no input to ability-backed resources.
 	 *
-	 * @param string               $uri         Resource URI.
-	 * @param array<string, mixed> $annotations Resource annotations.
+	 * @since 3.4.0
+	 * @param array<string, mixed> $annotations Tool annotations.
 	 * @return array<string, mixed>
 	 */
-	private static function resource_meta( $uri, $annotations ) {
+	private static function tool_meta( $annotations ) {
 		return array(
-			// Top-level keys serve MCP Adapter < 0.5.0 (bundled in WooCommerce); mcp.* serves 0.5.0+ without deprecation notices.
-			'uri'          => $uri,
 			'annotations'  => $annotations,
 			'show_in_rest' => true,
 			'mcp'          => array(
-				'public'      => true,
-				'type'        => 'resource',
-				'uri'         => $uri,
-				'annotations' => $annotations,
+				'public' => true,
+				'type'   => 'tool',
 			),
+		);
+	}
+
+	/**
+	 * Input properties of update-checkout-design, one per checkout design setting.
+	 *
+	 * @since 3.4.0
+	 * @return array<string, array<string, mixed>>
+	 */
+	private static function checkout_design_properties() {
+
+		$color = function ( $description ) {
+			return array(
+				'type'        => 'string',
+				'description' => $description . ' ' . __( 'Hex color, e.g. #1a73e8.', 'cartflows' ),
+			);
+		};
+
+		$font = function ( $description ) {
+			return array(
+				'type'        => 'string',
+				'description' => $description . ' ' . __( 'System or Google font name, e.g. Roboto.', 'cartflows' ),
+			);
+		};
+
+		// The only string these accept is the empty reset value.
+		$weight = function ( $description ) {
+			return array(
+				'type'        => array( 'integer', 'string' ),
+				'minimum'     => 100,
+				'maximum'     => 900,
+				'multipleOf'  => 100,
+				'pattern'     => '^$',
+				'description' => $description . ' ' . __( '100 to 900 in steps of 100. An empty string resets it to the default.', 'cartflows' ),
+			);
+		};
+
+		$padding = function ( $description ) {
+			return array(
+				'type'        => array( 'integer', 'string' ),
+				'minimum'     => 1,
+				'maximum'     => 200,
+				'pattern'     => '^$',
+				'description' => $description . ' ' . __( 'In pixels, from 1 to 200. The checkout treats 0 as unset. An empty string resets it to the default.', 'cartflows' ),
+			);
+		};
+
+		$size = function ( $description ) {
+			return array(
+				'type'        => 'string',
+				'enum'        => array( '33px', '38px', '44px', '58px', '68px', 'custom' ),
+				'description' => $description . ' ' . __( 'Height from extra small (33px) to extra large (68px), or custom to use the paddings.', 'cartflows' ),
+			);
+		};
+
+		return array(
+			'design_settings'           => array(
+				'type'        => 'string',
+				'enum'        => array( 'yes', 'no' ),
+				'description' => __( 'Apply these design settings to the checkout. Off leaves the styling to the theme or page builder.', 'cartflows' ),
+			),
+			'primary_color'             => $color( __( 'Primary color.', 'cartflows' ) ),
+			'font_family'               => $font( __( 'Base font family.', 'cartflows' ) ),
+			'advanced_options'          => array(
+				'type'        => 'string',
+				'enum'        => array( 'yes', 'no' ),
+				'description' => __( 'Apply the heading, field, button and section styles below. Off uses the primary color and base font only.', 'cartflows' ),
+			),
+			'heading_color'             => $color( __( 'Heading text color.', 'cartflows' ) ),
+			'heading_font_family'       => $font( __( 'Heading font family.', 'cartflows' ) ),
+			'heading_font_weight'       => $weight( __( 'Heading font weight.', 'cartflows' ) ),
+			'field_style'               => array(
+				'type'        => 'string',
+				'enum'        => array( 'default', 'modern-label' ),
+				'description' => __( 'Input field style: default labels or modern floating labels.', 'cartflows' ),
+			),
+			'field_font_family'         => $font( __( 'Input field font family.', 'cartflows' ) ),
+			'field_font_weight'         => $weight( __( 'Input field font weight.', 'cartflows' ) ),
+			'field_size'                => $size( __( 'Input field size.', 'cartflows' ) ),
+			'field_tb_padding'          => $padding( __( 'Input field top and bottom padding.', 'cartflows' ) ),
+			'field_lr_padding'          => $padding( __( 'Input field left and right padding.', 'cartflows' ) ),
+			'field_text_color'          => $color( __( 'Input field text and placeholder color.', 'cartflows' ) ),
+			'field_bg_color'            => $color( __( 'Input field background color.', 'cartflows' ) ),
+			'field_border_color'        => $color( __( 'Input field border color.', 'cartflows' ) ),
+			'field_label_color'         => $color( __( 'Input field label color.', 'cartflows' ) ),
+			'button_font_family'        => $font( __( 'Button font family.', 'cartflows' ) ),
+			'button_font_weight'        => $weight( __( 'Button font weight.', 'cartflows' ) ),
+			'button_size'               => $size( __( 'Button size.', 'cartflows' ) ),
+			'button_tb_padding'         => $padding( __( 'Button top and bottom padding.', 'cartflows' ) ),
+			'button_lr_padding'         => $padding( __( 'Button left and right padding.', 'cartflows' ) ),
+			'button_text_color'         => $color( __( 'Button text color.', 'cartflows' ) ),
+			'button_text_hover_color'   => $color( __( 'Button text hover color.', 'cartflows' ) ),
+			'button_bg_color'           => $color( __( 'Button background color.', 'cartflows' ) ),
+			'button_bg_hover_color'     => $color( __( 'Button background hover color.', 'cartflows' ) ),
+			'button_border_color'       => $color( __( 'Button border color.', 'cartflows' ) ),
+			'button_border_hover_color' => $color( __( 'Button border hover color.', 'cartflows' ) ),
+			'section_bg_color'          => $color( __( 'Background color of the payment description box.', 'cartflows' ) ),
+			'instant_left_bg_color'     => $color( __( 'Left column background color on the Instant Checkout layout.', 'cartflows' ) ),
+			'instant_right_bg_color'    => $color( __( 'Right column background color on the Instant Checkout layout.', 'cartflows' ) ),
 		);
 	}
 

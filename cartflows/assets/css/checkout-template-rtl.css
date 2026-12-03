@@ -3147,6 +3147,9 @@ body.cartflows-instant-checkout .main-header--content {
 
 body.cartflows-instant-checkout .main-header--content .main-header--site-logo img {
 	width: auto;
+	height: 100%;
+	max-width: 100%;
+	object-fit: contain;
 }
 
 body.cartflows-instant-checkout .main-header--content .main-header--site-title {
@@ -4118,11 +4121,6 @@ ul#wcf-ic-breadcrumbs {
 
 	body.cartflows-instant-checkout .main-header--content .main-header--site-logo {
 		max-height: 100%;
-	}
-
-	body.cartflows-instant-checkout .main-header--content .main-header--site-logo img {
-		max-width: 45%;
-		width: 100%;
 	}
 
 	.wcf-embed-checkout-form.wcf-embed-checkout-form-instant-checkout .woocommerce .wcf-instant-checkout-wrapper {

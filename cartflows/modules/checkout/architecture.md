@@ -17,3 +17,5 @@ The module's real behaviour is not in its call graph. It is in hook registration
 The rest follows the same pattern — wrapper divs opened and closed across four hooks at hand-tuned priorities, a cross-tab cart restore driven by cookie plus transient, and post-meta-cached CSS with version-only invalidation. Each constraint exists because a simpler version lost a race.
 
 URL pre-fill is guarded at both ends. Values are read only for `billing_*`/`shipping_*` keys and without brackets, and the rendered form is escaped on the way out, because builders render the checkout inside `the_content` before its `do_shortcode()` pass.
+
+The saved-form logic is one shared script, `assets/js/form-persistence.js`, used by the checkout and optin templates. It was once copied into both templates, and a fix to one copy left the other restoring another visitor's form. The checkout module owns the script and its data, and the optin module only loads it. The data sits on the script itself rather than on the step-wide `cartflows` object, so the database read for the token happens only on pages that load the form.

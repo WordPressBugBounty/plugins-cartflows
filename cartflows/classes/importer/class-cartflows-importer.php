@@ -532,6 +532,9 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 
 			if ( $new_step_id ) {
 
+				// Steps created at the same time (parallel MCP calls) would otherwise drop each other from the list.
+				$locked = $this->lock_flow_steps( $flow_id );
+
 				$flow_steps = get_post_meta( $flow_id, 'wcf-steps', true );
 
 				if ( ! is_array( $flow_steps ) ) {
@@ -553,12 +556,65 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 
 				wp_set_object_terms( $new_step_id, $step_type, CARTFLOWS_TAXONOMY_STEP_TYPE );
 				wp_set_object_terms( $new_step_id, 'flow-' . $flow_id, CARTFLOWS_TAXONOMY_STEP_FLOW );
+
+				update_post_meta( $flow_id, 'wcf-steps', $flow_steps );
+				$this->unlock_flow_steps( $flow_id, $locked );
+
+				do_action( 'cartflows_after_create_step', $new_step_id, $step_type );
 			}
 
-			update_post_meta( $flow_id, 'wcf-steps', $flow_steps );
-			do_action( 'cartflows_after_create_step', $new_step_id, $step_type );
-
 			return $new_step_id;
+		}
+
+		/**
+		 * Take a per-funnel database lock before the funnel's step list is read and saved, then read it fresh.
+		 *
+		 * Waits up to 10 seconds. Where named locks aren't available (e.g. Galera), it carries on without one.
+		 *
+		 * @since 3.4.0
+		 * @param int $flow_id Funnel ID.
+		 * @return bool Whether the lock was taken.
+		 */
+		private function lock_flow_steps( $flow_id ) {
+			global $wpdb;
+
+			$suppress = $wpdb->suppress_errors();
+			$locked   = '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, %d )', $this->flow_steps_lock_name( $flow_id ), 10 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->suppress_errors( $suppress );
+
+			// Another request may have saved the list since this one cached it.
+			wp_cache_delete( $flow_id, 'post_meta' );
+
+			return $locked;
+		}
+
+		/**
+		 * Release the lock taken by lock_flow_steps().
+		 *
+		 * @since 3.4.0
+		 * @param int  $flow_id Funnel ID.
+		 * @param bool $locked  Whether the lock was taken.
+		 * @return void
+		 */
+		private function unlock_flow_steps( $flow_id, $locked ) {
+			global $wpdb;
+
+			if ( $locked ) {
+				$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK( %s )', $this->flow_steps_lock_name( $flow_id ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			}
+		}
+
+		/**
+		 * Name of the lock for a funnel's step list; MySQL locks are server-wide, so the site is part of it.
+		 *
+		 * @since 3.4.0
+		 * @param int $flow_id Funnel ID.
+		 * @return string Lock name, within MySQL's 64-character limit.
+		 */
+		private function flow_steps_lock_name( $flow_id ) {
+			global $wpdb;
+
+			return 'cartflows_steps_' . md5( DB_NAME . '|' . $wpdb->prefix . '|' . absint( $flow_id ) );
 		}
 	}
 

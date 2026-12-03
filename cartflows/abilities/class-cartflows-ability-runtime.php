@@ -30,6 +30,13 @@ class Cartflows_Ability_Runtime {
 	 */
 	protected $input = false;
 
+	/**
+	 * Optional fields the caller left out that have no schema default, keyed by name.
+	 *
+	 * @var array<string, true>
+	 */
+	protected $omitted = array();
+
 	// ============================================================
 	// Registration
 	// ============================================================
@@ -42,6 +49,10 @@ class Cartflows_Ability_Runtime {
 	 * @return void
 	 */
 	public function register_categories() {
+
+		if ( ! Cartflows_Abilities_Loader::abilities_enabled() ) {
+			return;
+		}
 
 		wp_register_ability_category(
 			'cartflows',
@@ -61,9 +72,7 @@ class Cartflows_Ability_Runtime {
 	 */
 	public function register() {
 
-		$abilities = Cartflows_Ability_Config::get_abilities();
-
-		foreach ( $abilities as $ability_name => $ability ) {
+		foreach ( self::get_registrable_abilities() as $ability_name => $ability ) {
 			wp_register_ability(
 				$ability_name,
 				array(
@@ -73,11 +82,60 @@ class Cartflows_Ability_Runtime {
 					'input_schema'        => $ability['input_schema'],
 					'output_schema'       => $ability['output_schema'],
 					'execute_callback'    => $ability['execute_callback'],
-					'permission_callback' => $ability['permission_callback'],
+					'permission_callback' => self::gated_permission_callback( $ability ),
 					'meta'                => $ability['meta'],
 				)
 			);
 		}
+	}
+
+	/**
+	 * Abilities to register: none when the master switch is off, otherwise those whose gate
+	 * switch (if any) is on, so AI clients never list switched-off abilities.
+	 *
+	 * @since 3.4.0
+	 * @return array<string, array<string, mixed>>
+	 */
+	public static function get_registrable_abilities() {
+
+		if ( ! Cartflows_Abilities_Loader::abilities_enabled() ) {
+			return array();
+		}
+
+		$abilities = array();
+
+		foreach ( Cartflows_Ability_Config::get_abilities() as $ability_name => $ability ) {
+			if ( ! empty( $ability['gate_option'] ) && ! Cartflows_Abilities_Loader::is_switch_on( $ability['gate_option'] ) ) {
+				continue;
+			}
+			$abilities[ $ability_name ] = $ability;
+		}
+
+		return $abilities;
+	}
+
+	/**
+	 * Wrap an ability's permission check so the switches are checked again at call time, for
+	 * an ability that stays registered after its switch changes or is registered another way.
+	 *
+	 * @since 3.4.0
+	 * @param array<string, mixed> $ability Ability config.
+	 * @return callable
+	 */
+	private static function gated_permission_callback( $ability ) {
+
+		$gate  = isset( $ability['gate_option'] ) && is_string( $ability['gate_option'] ) ? $ability['gate_option'] : '';
+		$check = is_callable( $ability['permission_callback'] ) ? $ability['permission_callback'] : '__return_false';
+
+		return function ( $input = null ) use ( $gate, $check ) {
+			if ( ! Cartflows_Abilities_Loader::abilities_enabled() ) {
+				return false;
+			}
+			if ( '' !== $gate && ! Cartflows_Abilities_Loader::is_switch_on( $gate ) ) {
+				return false;
+			}
+			return call_user_func( $check, $input );
+		};
 	}
 
 	// ============================================================
@@ -88,7 +146,7 @@ class Cartflows_Ability_Runtime {
 	 * List funnels with pagination and optional status/search filters.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 */
 	public function list_flows( $input ) {
 
@@ -135,8 +193,8 @@ class Cartflows_Ability_Runtime {
 						'status'         => esc_html( $post->post_status ),
 						'date_created'   => esc_html( $post->post_date ),
 						'date_modified'  => esc_html( $post->post_modified ),
-						'url_view'       => esc_url( get_permalink( $post->ID ) ),
-						'url_edit'       => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $post->ID ) ),
+						'url_view'       => esc_url_raw( get_permalink( $post->ID ) ),
+						'url_edit'       => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $post->ID ) ),
 						'flow_test_mode' => ( 'yes' === wcf()->options->get_flow_meta_value( $post->ID, 'wcf-testing' ) ),
 					);
 				}
@@ -162,7 +220,7 @@ class Cartflows_Ability_Runtime {
 	 * Get a single funnel by ID with full step list, settings, and links.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_flow( $input ) {
@@ -177,7 +235,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			$meta_options  = AdminHelper::get_flow_meta_options( $flow_id );
@@ -194,7 +252,7 @@ class Cartflows_Ability_Runtime {
 						'type'        => esc_html( isset( $step['type'] ) ? $step['type'] : '' ),
 						'status'      => esc_html( get_post_status( $step_id ) ),
 						'is_disabled' => ( 'yes' === get_post_meta( $step_id, 'wcf-disable-step', true ) ),
-						'url'         => esc_url( get_permalink( $step_id ) ),
+						'url'         => esc_url_raw( get_permalink( $step_id ) ),
 					);
 				}
 			}
@@ -204,8 +262,8 @@ class Cartflows_Ability_Runtime {
 				'title'         => esc_html( get_the_title( $flow_id ) ),
 				'slug'          => esc_html( get_post_field( 'post_name', $flow_id, 'edit' ) ),
 				'status'        => esc_html( get_post_status( $flow_id ) ),
-				'url_view'      => esc_url( get_permalink( $flow_id ) ),
-				'url_edit'      => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
+				'url_view'      => esc_url_raw( get_permalink( $flow_id ) ),
+				'url_edit'      => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
 				'steps'         => $steps,
 				'settings_data' => $settings_data,
 			);
@@ -219,7 +277,7 @@ class Cartflows_Ability_Runtime {
 	 * Get a single step by ID with type, settings, and page-builder links.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_step( $input ) {
@@ -234,7 +292,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$meta_options = AdminHelper::get_step_meta_options( $step_id );
@@ -249,9 +307,9 @@ class Cartflows_Ability_Runtime {
 				'type'             => esc_html( $step_type ),
 				'flow_id'          => $flow_id,
 				'flow_title'       => esc_html( get_the_title( $flow_id ) ),
-				'url_view'         => esc_url( get_permalink( $step_id ) ),
-				'url_edit'         => esc_url( get_edit_post_link( $step_id, 'edit' ) ),
-				'url_page_builder' => esc_url( (string) \Cartflows_Helper::get_page_builder_edit_link( $step_id ) ),
+				'url_view'         => esc_url_raw( get_permalink( $step_id ) ),
+				'url_edit'         => esc_url_raw( (string) get_edit_post_link( $step_id, 'edit' ) ),
+				'url_page_builder' => esc_url_raw( (string) \Cartflows_Helper::get_page_builder_edit_link( $step_id ) ),
 				'settings_data'    => isset( $settings_data['settings'] ) ? $settings_data['settings'] : array(),
 			);
 
@@ -268,7 +326,7 @@ class Cartflows_Ability_Runtime {
 	 * Get flow analytics: revenue and order data for a date range.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_flow_stats( $input ) {
@@ -285,6 +343,12 @@ class Cartflows_Ability_Runtime {
 			$flow_id_raw = $this->input_get( 'flow_id' );
 			$flow_id     = intval( $flow_id_raw );
 
+			// Fill empty dates with the documented defaults before checking the range.
+			$date_from = '' !== $date_from ? $date_from : gmdate( 'Y-m-d', strtotime( '-30 days' ) );
+			$date_to   = '' !== $date_to ? $date_to : gmdate( 'Y-m-d' );
+
+			$this->validate_date_range( $date_from, $date_to, 'date_from', 'date_to' );
+
 			// Validate flow if specified.
 			if ( $flow_id > 0 && CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
 				throw new \Exception( esc_html__( 'Invalid funnel ID.', 'cartflows' ) );
@@ -294,23 +358,18 @@ class Cartflows_Ability_Runtime {
 
 			$earnings_data = AdminHelper::get_earnings( $date_from, $date_to, $flow_id_param, 'funnels', '' );
 
-			// Collect recent orders (last 4 CartFlows orders).
-			$recent_orders_raw = wc_get_orders(
-				array(
-					'limit'        => 4,
-					'orderby'      => 'date',
-					'order'        => 'DESC',
-					'meta_key'     => '_wcf_flow_id', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
-					'meta_compare' => 'EXISTS',
-				)
-			);
+			// The 4 newest orders of the same funnel and date range the totals count.
+			$recent_orders_raw = $this->get_recent_flow_orders( is_string( $date_from ) ? $date_from : '', is_string( $date_to ) ? $date_to : '', $flow_id_param, 4 );
+
+			// Customer name and email only for users who can edit orders.
+			$show_customer = current_user_can( 'edit_shop_orders' );
 
 			$recent_orders = array();
 			foreach ( $recent_orders_raw as $order ) {
 				$recent_orders[] = array(
 					'order_id'       => intval( $order->get_id() ),
-					'customer_name'  => esc_html( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ),
-					'customer_email' => sanitize_email( $order->get_billing_email() ),
+					'customer_name'  => $show_customer ? esc_html( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ) : '',
+					'customer_email' => $show_customer ? sanitize_email( $order->get_billing_email() ) : '',
 					'order_total'    => esc_html( get_woocommerce_currency_symbol( $order->get_currency() ) . $order->get_total() ),
 					'order_status'   => esc_html( ucfirst( $order->get_status() ) ),
 					'order_date'     => esc_html( wc_format_datetime( $order->get_date_created(), 'Y-m-d' ) ),
@@ -327,6 +386,151 @@ class Cartflows_Ability_Runtime {
 		}
 	}
 
+	/**
+	 * The value a caller sent for an input key, before input parsing sanitized it.
+	 *
+	 * @since 3.4.0
+	 * @param mixed  $input Ability input: an array, an object or a WP_REST_Request.
+	 * @param string $key   Input key.
+	 * @return mixed The sent value, or null when the key wasn't sent.
+	 */
+	private function get_raw_input_value( $input, $key ) {
+
+		if ( $input instanceof \WP_REST_Request ) {
+			$input = $input->get_json_params();
+		} elseif ( is_object( $input ) ) {
+			$input = get_object_vars( $input );
+		}
+
+		return is_array( $input ) && array_key_exists( $key, $input ) ? $input[ $key ] : null;
+	}
+
+	/**
+	 * What decides a checkout step's layout instead of its saved skin: 'instant' (Instant Layout), 'builder' (a page builder checkout form) or ''.
+	 *
+	 * @since 3.4.0
+	 * @param int $step_id Checkout step ID.
+	 * @return string
+	 */
+	private function get_checkout_layout_override( $step_id ) {
+
+		$flow_meta = get_post_meta( $step_id, 'wcf-flow-id', true );
+		$flow_id   = is_numeric( $flow_meta ) ? (int) $flow_meta : 0;
+
+		if ( $flow_id > 0 && \Cartflows_Helper::is_instant_layout_enabled( $flow_id ) ) {
+			return 'instant';
+		}
+
+		if ( function_exists( 'has_block' ) && has_block( 'wcfb/checkout-form', $step_id ) ) {
+			return 'builder';
+		}
+
+		if ( 'builder' === get_post_meta( $step_id, '_elementor_edit_mode', true ) ) {
+			$elementor_data = get_post_meta( $step_id, '_elementor_data', true );
+			if ( is_string( $elementor_data ) && false !== strpos( $elementor_data, '"widgetType":"checkout-form"' ) ) {
+				return 'builder';
+			}
+		}
+
+		if ( get_post_meta( $step_id, '_fl_builder_enabled', true ) ) {
+			$bb_data = get_post_meta( $step_id, '_fl_builder_data', true );
+			if ( ! empty( $bb_data ) && false !== strpos( (string) wp_json_encode( $bb_data ), '"cartflows-bb-checkout-form"' ) ) {
+				return 'builder';
+			}
+		}
+
+		$bricks_content = get_post_meta( $step_id, '_bricks_page_content_2', true );
+		if ( ! empty( $bricks_content ) && false !== strpos( (string) wp_json_encode( $bricks_content ), '"bricks-checkout-form"' ) ) {
+			return 'builder';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Why a checkout step's saved skin won't show on the checkout, or '' when it will.
+	 *
+	 * @since 3.4.0
+	 * @param int $step_id Checkout step ID.
+	 * @return string
+	 */
+	private function get_checkout_skin_notice( $step_id ) {
+
+		$override = $this->get_checkout_layout_override( $step_id );
+
+		if ( 'instant' === $override ) {
+			return __( 'Saved, but Instant Layout is on for this funnel, so the checkout shows the Instant Layout design. The skin applies after Instant Layout is turned off.', 'cartflows' );
+		}
+
+		if ( 'builder' === $override ) {
+			return __( 'Saved, but this step uses a page builder checkout form, which applies its own layout setting. Change the layout in the page builder, or turn on Instant Layout for the funnel.', 'cartflows' );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Newest completed or processing orders of a funnel (or all funnels) in the date range, as get_orders_by_flow() matches them.
+	 *
+	 * @since 3.4.0
+	 * @param string     $date_from Start date, Y-m-d.
+	 * @param string     $date_to   End date, Y-m-d.
+	 * @param int|string $flow_id   Funnel ID, or '' for every funnel.
+	 * @param int        $limit     Maximum number of orders.
+	 * @return \WC_Order[]
+	 */
+	private function get_recent_flow_orders( $date_from, $date_to, $flow_id, $limit ) {
+
+		$start = strtotime( $date_from . ' 00:00:00' );
+		$end   = strtotime( $date_to . ' 23:59:59' );
+
+		if ( false === $start || false === $end ) {
+			return array();
+		}
+
+		// One meta_key query per funnel key, because the posts-table order store ignores meta_query.
+		$found = array();
+		foreach ( array( '_wcf_flow_id', '_cartflows_parent_flow_id' ) as $meta_key ) {
+			$args = array(
+				'type'         => 'shop_order',
+				'status'       => array( 'wc-completed', 'wc-processing' ),
+				'date_created' => $start . '...' . $end,
+				'meta_key'     => $meta_key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'orderby'      => 'date',
+				'order'        => 'DESC',
+				'limit'        => $limit,
+			);
+
+			if ( '' === (string) $flow_id ) {
+				$args['meta_compare'] = 'EXISTS';
+			} else {
+				$args['meta_value'] = (string) $flow_id; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+			}
+
+			$orders = wc_get_orders( $args );
+			foreach ( is_array( $orders ) ? $orders : array() as $order ) {
+				if ( $order instanceof \WC_Order ) {
+					$found[ $order->get_id() ] = $order;
+				}
+			}
+		}
+
+		// Newest first by order date, then by ID, across both queries.
+		usort(
+			$found,
+			function ( $a, $b ) {
+				$a_date = $a->get_date_created();
+				$b_date = $b->get_date_created();
+				$a_time = $a_date ? $a_date->getTimestamp() : 0;
+				$b_time = $b_date ? $b_date->getTimestamp() : 0;
+
+				return $a_time === $b_time ? $b->get_id() - $a->get_id() : $b_time - $a_time;
+			}
+		);
+
+		return array_slice( $found, 0, $limit );
+	}
+
 	// ============================================================
 	// Execute Callbacks — Flow Lifecycle
 	// ============================================================
@@ -335,7 +539,7 @@ class Cartflows_Ability_Runtime {
 	 * Publish a funnel and all its steps.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function publish_flow( $input ) {
@@ -350,7 +554,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			$this->set_flow_status( $flow_id, 'publish' );
@@ -370,7 +574,7 @@ class Cartflows_Ability_Runtime {
 	 * Unpublish (draft) a funnel and all its steps.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function unpublish_flow( $input ) {
@@ -385,7 +589,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			$this->set_flow_status( $flow_id, 'draft' );
@@ -405,7 +609,7 @@ class Cartflows_Ability_Runtime {
 	 * Clone a funnel with all its steps and settings.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function clone_flow( $input ) {
@@ -422,10 +626,8 @@ class Cartflows_Ability_Runtime {
 			$post = get_post( $flow_id );
 
 			if ( ! $post || CARTFLOWS_FLOW_POST_TYPE !== $post->post_type ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
-
-			global $wpdb;
 
 			$current_user    = wp_get_current_user();
 			$new_post_author = intval( $current_user->ID );
@@ -450,7 +652,7 @@ class Cartflows_Ability_Runtime {
 			);
 
 			if ( is_wp_error( $new_flow_id ) || ! $new_flow_id ) {
-				throw new \Exception( esc_html__( 'Failed to create funnel clone.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to create funnel clone.', 'cartflows' ), 500 );
 			}
 
 			// Copy taxonomies.
@@ -459,23 +661,8 @@ class Cartflows_Ability_Runtime {
 				wp_set_object_terms( $new_flow_id, $post_terms, $taxonomy, false );
 			}
 
-			// Copy post meta.
-			$post_meta_infos = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-				$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $flow_id )
-			);
-
-			if ( ! empty( $post_meta_infos ) ) {
-				$sql_query_sel = array();
-				foreach ( $post_meta_infos as $meta_info ) {
-					if ( '_wp_old_slug' === $meta_info->meta_key ) {
-						continue;
-					}
-					$sql_query_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_flow_id, $meta_info->meta_key, $meta_info->meta_value );
-				}
-				if ( ! empty( $sql_query_sel ) ) {
-					$wpdb->query( "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES " . implode( ',', $sql_query_sel ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-				}
-			}
+			// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+			\Cartflows_Helper::copy_post_meta( $flow_id, $new_flow_id );
 
 			// Clone all steps.
 			$flow_steps     = get_post_meta( $flow_id, 'wcf-steps', true );
@@ -515,19 +702,8 @@ class Cartflows_Ability_Runtime {
 						continue;
 					}
 
-					$step_meta_infos = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-						$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $step_id )
-					);
-
-					if ( ! empty( $step_meta_infos ) ) {
-						$step_sql_sel = array();
-						foreach ( $step_meta_infos as $meta_info ) {
-							$step_sql_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_step_id, $meta_info->meta_key, $meta_info->meta_value );
-						}
-						if ( ! empty( $step_sql_sel ) ) {
-							$wpdb->query( "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES " . implode( ',', $step_sql_sel ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-						}
-					}
+					// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+					\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
 					update_post_meta( $new_step_id, 'wcf-flow-id', $new_flow_id );
 					update_post_meta( $new_step_id, 'wcf-step-type', $step_type );
@@ -549,7 +725,7 @@ class Cartflows_Ability_Runtime {
 				'id'          => intval( $new_flow_id ),
 				'source_id'   => intval( $flow_id ),
 				'title'       => esc_html( get_the_title( $new_flow_id ) ),
-				'url_edit'    => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $new_flow_id ) ),
+				'url_edit'    => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $new_flow_id ) ),
 				'steps_count' => count( $new_flow_steps ),
 				'message'     => esc_html__( 'Funnel cloned successfully.', 'cartflows' ),
 			);
@@ -563,7 +739,7 @@ class Cartflows_Ability_Runtime {
 	 * Move a funnel and all its steps to trash.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function trash_flow( $input ) {
@@ -578,14 +754,17 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
-			// Trash all steps.
+			// Trash all steps; only CartFlows steps, whatever else the step list holds.
 			$steps = get_post_meta( $flow_id, 'wcf-steps', true );
 			if ( is_array( $steps ) ) {
 				foreach ( $steps as $step ) {
-					wp_trash_post( intval( $step['id'] ) );
+					$step_id = is_array( $step ) && isset( $step['id'] ) ? absint( $step['id'] ) : 0;
+					if ( $step_id > 0 && CARTFLOWS_STEP_POST_TYPE === get_post_type( $step_id ) ) {
+						wp_trash_post( $step_id );
+					}
 				}
 			}
 
@@ -613,7 +792,7 @@ class Cartflows_Ability_Runtime {
 	 * Restore a trashed funnel and all its steps.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function restore_flow( $input ) {
@@ -628,23 +807,40 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
-			// Restore all steps.
+			$flow_id = is_numeric( $flow_id ) ? absint( $flow_id ) : 0;
+
+			if ( 'trash' !== get_post_status( $flow_id ) ) {
+				throw new \Exception( esc_html__( 'Funnel is not in the trash.', 'cartflows' ), 409 );
+			}
+
+			// Restore the funnel first, so a failure leaves everything in the trash.
+			if ( ! wp_untrash_post( $flow_id ) ) {
+				throw new \Exception( esc_html__( 'The funnel could not be restored.', 'cartflows' ), 500 );
+			}
+
+			// Then its trashed steps; only CartFlows steps, whatever else the step list holds.
 			$steps = get_post_meta( $flow_id, 'wcf-steps', true );
 			if ( is_array( $steps ) ) {
 				foreach ( $steps as $step ) {
-					wp_untrash_post( intval( $step['id'] ) );
+					$step_id = is_array( $step ) && isset( $step['id'] ) ? absint( $step['id'] ) : 0;
+					if ( $step_id < 1 || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
+						continue;
+					}
+					if ( 'trash' === get_post_status( $step_id ) ) {
+						wp_untrash_post( $step_id );
+					}
+					// trash-flow deletes the funnel's step term, so set it again.
+					wp_set_object_terms( $step_id, 'flow-' . $flow_id, CARTFLOWS_TAXONOMY_STEP_FLOW );
 				}
 			}
 
-			// Restore the flow.
-			wp_untrash_post( $flow_id );
-
+			// WordPress restores to draft unless a wp_untrash_post_status filter says otherwise, so report what it chose.
 			return array(
-				'id'      => intval( $flow_id ),
-				'status'  => 'publish',
+				'id'      => $flow_id,
+				'status'  => esc_html( (string) get_post_status( $flow_id ) ),
 				'message' => esc_html__( 'Funnel restored from trash.', 'cartflows' ),
 			);
 
@@ -658,10 +854,10 @@ class Cartflows_Ability_Runtime {
 	// ============================================================
 
 	/**
-	 * Update a funnel's title and/or slug.
+	 * Update a funnel's title, slug and/or Instant Layout.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_flow( $input ) {
@@ -669,43 +865,61 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-flow' );
 
-			$flow_id = $this->input_get( 'id' );
-			$title   = $this->input_get( 'title' );
-			$slug    = $this->input_get( 'slug' );
+			$flow_id        = $this->input_get( 'id' );
+			$title          = $this->input_get( 'title', null );
+			$slug           = $this->input_get( 'slug' );
+			$instant_layout = $this->input_get( 'instant_layout', null );
 
 			if ( 0 === $flow_id ) {
 				throw new \Exception( esc_html__( 'Invalid funnel ID.', 'cartflows' ) );
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
-			if ( empty( $title ) ) {
+			if ( null === $title && empty( $slug ) && null === $instant_layout ) {
+				throw new \Exception( esc_html__( 'Nothing to update. Send a title, slug or instant_layout.', 'cartflows' ) );
+			}
+
+			if ( null !== $title && empty( $title ) ) {
 				throw new \Exception( esc_html__( 'Funnel title cannot be empty.', 'cartflows' ) );
 			}
 
-			$post_data = array(
-				'ID'         => $flow_id,
-				'post_title' => sanitize_text_field( $title ),
-			);
+			$post_data = array( 'ID' => $flow_id );
+
+			if ( null !== $title ) {
+				$post_data['post_title'] = sanitize_text_field( $title );
+			}
 
 			if ( ! empty( $slug ) ) {
 				$post_data['post_name'] = sanitize_title( $slug );
 			}
 
-			$result = wp_update_post( $post_data );
+			if ( count( $post_data ) > 1 ) {
+				$result = wp_update_post( $post_data, true );
 
-			if ( is_wp_error( $result ) ) {
-				throw new \Exception( esc_html__( 'Failed to update funnel.', 'cartflows' ) );
+				if ( is_wp_error( $result ) ) {
+					throw new \Exception( esc_html__( 'Failed to update funnel.', 'cartflows' ), 500 );
+				}
+			}
+
+			// Saved as the funnel's "Enable Instant Layout" toggle saves it, with what the toggle records alongside.
+			if ( null !== $instant_layout ) {
+				update_post_meta( $flow_id, 'instant-layout-style', $instant_layout );
+
+				if ( 'yes' === $instant_layout ) {
+					\Cartflows_Helper::record_instant_layout_enabled( $flow_id );
+				}
 			}
 
 			return array(
-				'id'       => intval( $flow_id ),
-				'title'    => esc_html( get_the_title( $flow_id ) ),
-				'slug'     => esc_html( get_post_field( 'post_name', $flow_id, 'edit' ) ),
-				'url_edit' => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
-				'message'  => esc_html__( 'Funnel updated successfully.', 'cartflows' ),
+				'id'             => intval( $flow_id ),
+				'title'          => esc_html( get_the_title( $flow_id ) ),
+				'slug'           => esc_html( get_post_field( 'post_name', $flow_id, 'edit' ) ),
+				'instant_layout' => 'yes' === get_post_meta( $flow_id, 'instant-layout-style', true ) ? 'yes' : 'no',
+				'url_edit'       => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
+				'message'        => esc_html__( 'Funnel updated successfully.', 'cartflows' ),
 			);
 
 		} catch ( \Exception $e ) {
@@ -721,7 +935,7 @@ class Cartflows_Ability_Runtime {
 	 * Reorder the steps within a funnel.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function reorder_flow_steps( $input ) {
@@ -737,7 +951,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			if ( empty( $step_ids ) || ! is_array( $step_ids ) ) {
@@ -752,8 +966,20 @@ class Cartflows_Ability_Runtime {
 
 			if ( is_array( $flow_steps ) ) {
 				foreach ( $flow_steps as $value ) {
-					$flow_steps_map[ intval( $value['id'] ) ] = $value;
+					if ( is_array( $value ) && isset( $value['id'] ) ) {
+						$flow_steps_map[ intval( $value['id'] ) ] = $value;
+					}
 				}
+			}
+
+			// A reorder must list every current step exactly once: no drops, duplicates or other IDs.
+			$current_ids = array_keys( $flow_steps_map );
+			$sent_ids    = $step_ids;
+			sort( $current_ids, SORT_NUMERIC );
+			sort( $sent_ids, SORT_NUMERIC );
+
+			if ( $current_ids !== $sent_ids ) {
+				throw new \Exception( esc_html__( 'step_ids must list every current step of the funnel exactly once. Use get-flow to read them.', 'cartflows' ) );
 			}
 
 			$new_flow_steps = array();
@@ -796,7 +1022,7 @@ class Cartflows_Ability_Runtime {
 	 * Export one or more funnels as JSON data.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function export_flow( $input ) {
@@ -848,7 +1074,7 @@ class Cartflows_Ability_Runtime {
 	 * Clone a step within the same funnel.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function clone_step( $input ) {
@@ -864,18 +1090,16 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $flow_id ) !== CARTFLOWS_FLOW_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_object     = get_post( $step_id );
 			$current_user    = wp_get_current_user();
 			$new_post_author = intval( $current_user->ID );
-
-			global $wpdb;
 
 			// Insert the cloned step.
 			$new_step_id = wp_insert_post(
@@ -897,7 +1121,7 @@ class Cartflows_Ability_Runtime {
 			);
 
 			if ( is_wp_error( $new_step_id ) || ! $new_step_id ) {
-				throw new \Exception( esc_html__( 'Failed to create step clone.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to create step clone.', 'cartflows' ), 500 );
 			}
 
 			// Copy taxonomies.
@@ -906,23 +1130,8 @@ class Cartflows_Ability_Runtime {
 				wp_set_object_terms( $new_step_id, $post_terms, $taxonomy, false );
 			}
 
-			// Copy step meta.
-			$step_meta_infos = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-				$wpdb->prepare( "SELECT meta_key, meta_value FROM $wpdb->postmeta WHERE post_id=%d", $step_id )
-			);
-
-			if ( ! empty( $step_meta_infos ) ) {
-				$step_sql_sel = array();
-				foreach ( $step_meta_infos as $meta_info ) {
-					if ( '_wp_old_slug' === $meta_info->meta_key ) {
-						continue;
-					}
-					$step_sql_sel[] = $wpdb->prepare( '( %d, %s, %s )', $new_step_id, $meta_info->meta_key, $meta_info->meta_value );
-				}
-				if ( ! empty( $step_sql_sel ) ) {
-					$wpdb->query( "INSERT INTO $wpdb->postmeta (post_id, meta_key, meta_value) VALUES " . implode( ',', $step_sql_sel ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery
-				}
-			}
+			// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
+			\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
 
@@ -972,7 +1181,7 @@ class Cartflows_Ability_Runtime {
 	 * Rename a CartFlows step.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_step_title( $input ) {
@@ -988,7 +1197,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			if ( empty( $title ) ) {
@@ -1003,7 +1212,7 @@ class Cartflows_Ability_Runtime {
 			);
 
 			if ( is_wp_error( $result ) ) {
-				throw new \Exception( esc_html__( 'Failed to update step title.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to update step title.', 'cartflows' ), 500 );
 			}
 
 			return array(
@@ -1025,7 +1234,7 @@ class Cartflows_Ability_Runtime {
 	 * Return CartFlows general settings (page builder, checkout, flags).
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_general_settings( $input ) {
@@ -1052,7 +1261,7 @@ class Cartflows_Ability_Runtime {
 	 * Return the flow configured as the CartFlows store checkout.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_store_checkout( $input ) {
@@ -1066,7 +1275,7 @@ class Cartflows_Ability_Runtime {
 				return array(
 					'flow_id'       => $flow_id,
 					'flow_title'    => esc_html( get_the_title( $flow_id ) ),
-					'url_edit'      => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
+					'url_edit'      => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
 					'is_configured' => true,
 				);
 			}
@@ -1087,7 +1296,7 @@ class Cartflows_Ability_Runtime {
 	 * Return CartFlows permalink (URL slug) settings.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_permalink_settings( $input ) {
@@ -1112,7 +1321,7 @@ class Cartflows_Ability_Runtime {
 	 * Return pixel / analytics integration settings, optionally filtered to one group.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_integration_settings( $input ) {
@@ -1163,7 +1372,7 @@ class Cartflows_Ability_Runtime {
 	 * Only fields present in $input (non-default) are merged in; omitted fields keep existing values.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_general_settings( $input ) {
@@ -1213,7 +1422,7 @@ class Cartflows_Ability_Runtime {
 	 * Forces a permalink flush after saving.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_permalink_settings( $input ) {
@@ -1271,7 +1480,7 @@ class Cartflows_Ability_Runtime {
 	 * Get checkout step settings: layout, products, form toggles, button, and design options.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_checkout_settings( $input ) {
@@ -1279,24 +1488,9 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'get-checkout-settings' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id = $this->input_get( 'step_id' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			// Layout.
 			$layout = wcf()->options->get_checkout_meta_value( $step_id, 'wcf-checkout-layout' );
@@ -1357,6 +1551,8 @@ class Cartflows_Ability_Runtime {
 				'form_settings'     => $form_settings,
 				'button_settings'   => $button_settings,
 				'advanced_settings' => $advanced_settings,
+				'design'            => $this->read_checkout_design( $step_id ),
+				'form_headings'     => $this->read_checkout_form_headings( $step_id ),
 			);
 
 		} catch ( \Exception $e ) {
@@ -1368,7 +1564,7 @@ class Cartflows_Ability_Runtime {
 	 * Get products assigned to a checkout step.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_checkout_products( $input ) {
@@ -1376,24 +1572,9 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'get-checkout-products' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id = $this->input_get( 'step_id' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			$products_raw = wcf()->options->get_checkout_meta_value( $step_id, 'wcf-checkout-products' );
 			$products     = array();
@@ -1410,7 +1591,7 @@ class Cartflows_Ability_Runtime {
 						'discount_type'  => isset( $product['discount_type'] ) ? esc_html( $product['discount_type'] ) : '',
 						'discount_value' => isset( $product['discount_value'] ) ? esc_html( $product['discount_value'] ) : '',
 						'add_to_cart'    => isset( $product['add_to_cart'] ) ? esc_html( $product['add_to_cart'] ) : 'yes',
-						'img_url'        => $product_obj ? esc_url( (string) get_the_post_thumbnail_url( $product_id ) ) : '',
+						'img_url'        => $product_obj ? esc_url_raw( (string) get_the_post_thumbnail_url( $product_id ) ) : '',
 						'regular_price'  => $product_obj ? esc_html( \Cartflows_Helper::get_product_original_price( $product_obj ) ) : '',
 					);
 				}
@@ -1430,7 +1611,7 @@ class Cartflows_Ability_Runtime {
 	 * Get checkout form field configuration.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_checkout_fields( $input ) {
@@ -1438,25 +1619,10 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'get-checkout-fields' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id    = $this->input_get( 'step_id' );
 			$field_type = $this->input_get( 'field_type' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			$billing_fields  = array();
 			$shipping_fields = array();
@@ -1490,6 +1656,7 @@ class Cartflows_Ability_Runtime {
 				'step_id'         => intval( $step_id ),
 				'billing_fields'  => $billing_fields,
 				'shipping_fields' => $shipping_fields,
+				'field_editor'    => 'yes' === wcf()->options->get_checkout_meta_value( $step_id, 'wcf-custom-checkout-fields' ) ? 'yes' : 'no',
 				'form_settings'   => $form_settings,
 			);
 
@@ -1506,7 +1673,7 @@ class Cartflows_Ability_Runtime {
 	 * Update products assigned to a checkout step.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_checkout_products( $input ) {
@@ -1514,25 +1681,10 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-products' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id  = $this->input_get( 'step_id' );
 			$products = $this->input_get( 'products' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			if ( ! is_array( $products ) ) {
 				throw new \Exception( esc_html__( 'Products must be an array.', 'cartflows' ) );
@@ -1587,7 +1739,7 @@ class Cartflows_Ability_Runtime {
 	 * Update checkout layout/skin.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_checkout_layout( $input ) {
@@ -1595,33 +1747,26 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-layout' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id = $this->input_get( 'step_id' );
 			$layout  = $this->input_get( 'layout' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			update_post_meta( $step_id, 'wcf-checkout-layout', sanitize_text_field( $layout ) );
 
-			return array(
+			$output = array(
 				'step_id' => intval( $step_id ),
 				'layout'  => esc_html( $layout ),
 				'message' => esc_html__( 'Checkout layout updated successfully.', 'cartflows' ),
 			);
+
+			// Say so when the saved skin won't show, as the step settings do, rather than report a change the checkout ignores.
+			$notice = $this->get_checkout_skin_notice( intval( $step_id ) );
+			if ( '' !== $notice ) {
+				$output['notice'] = esc_html( $notice );
+			}
+
+			return $output;
 
 		} catch ( \Exception $e ) {
 			return $this->error( $e );
@@ -1632,7 +1777,7 @@ class Cartflows_Ability_Runtime {
 	 * Update place order button settings.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_checkout_place_order_button( $input ) {
@@ -1640,24 +1785,9 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-place-order-button' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id = $this->input_get( 'step_id' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			$button_text    = $this->input_get( 'button_text', null );
 			$show_lock_icon = $this->input_get( 'show_lock_icon', null );
@@ -1701,7 +1831,7 @@ class Cartflows_Ability_Runtime {
 	 * Update checkout form-level settings (toggles).
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_checkout_form_settings( $input ) {
@@ -1709,24 +1839,9 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-form-settings' );
 
-			if ( ! function_exists( 'WC' ) ) {
-				throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
-			}
-
 			$step_id = $this->input_get( 'step_id' );
 
-			if ( null === $step_id || 0 === intval( $step_id ) ) {
-				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
-			}
-
-			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
-			}
-
-			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
-			if ( 'checkout' !== $step_type ) {
-				throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
-			}
+			$this->assert_checkout_step( $step_id );
 
 			// Map input field names to post meta keys.
 			$field_meta_map = array(
@@ -1770,6 +1885,634 @@ class Cartflows_Ability_Runtime {
 		}
 	}
 
+	/**
+	 * Update checkout design settings: colors, fonts, field and button styles.
+	 *
+	 * @since 3.4.0
+	 * @param array $input Validated input.
+	 * @return array|\WP_Error
+	 * @throws \Exception On failure.
+	 */
+	public function update_checkout_design( $input ) {
+
+		try {
+			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-design' );
+
+			$step_id = $this->input_get( 'step_id' );
+			$this->assert_checkout_step( $step_id );
+			$step_id = intval( $step_id );
+
+			$map     = self::checkout_design_map();
+			$changes = array();
+
+			foreach ( $map as $input_key => $setting ) {
+				$value = $this->input_get( $input_key, null );
+
+				if ( null !== $value ) {
+					$changes[ $input_key ] = $this->sanitize_checkout_design_value( $input_key, $setting['type'], $value );
+				}
+			}
+
+			if ( empty( $changes ) ) {
+				throw new \Exception( esc_html__( 'No design settings provided to update.', 'cartflows' ) );
+			}
+
+			// Only set values switch settings on; a reset alone changes no switch.
+			$set_values = array_filter(
+				$changes,
+				function ( $value ) {
+					return '' !== $value;
+				}
+			);
+
+			// The checkout outputs no design CSS while design settings are off.
+			if ( ! isset( $changes['design_settings'] ) && ! empty( $set_values ) ) {
+				$changes['design_settings'] = 'yes';
+			}
+
+			// The checkout ignores these styles while advanced options are off.
+			$advanced_keys = array_keys( wp_list_filter( $map, array( 'advanced' => true ) ) );
+			if ( ! isset( $changes['advanced_options'] ) && array_intersect( $advanced_keys, array_keys( $set_values ) ) ) {
+				$changes['advanced_options'] = 'yes';
+			}
+
+			// Paddings apply only to the custom size.
+			foreach ( array( 'field', 'button' ) as $prefix ) {
+				if ( ! isset( $changes[ $prefix . '_size' ] ) && ( isset( $set_values[ $prefix . '_tb_padding' ] ) || isset( $set_values[ $prefix . '_lr_padding' ] ) ) ) {
+					$changes[ $prefix . '_size' ] = 'custom';
+				}
+			}
+
+			foreach ( $changes as $input_key => $value ) {
+				if ( '' === $value ) {
+					delete_post_meta( $step_id, $map[ $input_key ]['meta'] );
+				} else {
+					update_post_meta( $step_id, $map[ $input_key ]['meta'], $value );
+				}
+			}
+
+			$this->clear_checkout_style_cache( $step_id );
+
+			return array(
+				'step_id' => intval( $step_id ),
+				'design'  => $this->read_checkout_design( $step_id ),
+				'message' => esc_html__( 'Checkout design updated successfully.', 'cartflows' ),
+			);
+
+		} catch ( \Exception $e ) {
+			return $this->error( $e );
+		}
+	}
+
+	/**
+	 * Update checkout form headings and the field validation message.
+	 *
+	 * @since 3.4.0
+	 * @param array $input Validated input.
+	 * @return array|\WP_Error
+	 * @throws \Exception On failure.
+	 */
+	public function update_checkout_form_headings( $input ) {
+
+		try {
+			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-form-headings' );
+
+			$step_id = $this->input_get( 'step_id' );
+			$this->assert_checkout_step( $step_id );
+			$step_id = intval( $step_id );
+
+			$updated = false;
+
+			foreach ( self::checkout_form_headings_map() as $input_key => $meta_key ) {
+				$value = $this->input_get( $input_key, null );
+
+				if ( null === $value ) {
+					continue;
+				}
+
+				// An empty heading falls back to its default text.
+				if ( '' === $value ) {
+					delete_post_meta( $step_id, $meta_key );
+				} else {
+					update_post_meta( $step_id, $meta_key, sanitize_text_field( $value ) );
+				}
+
+				$updated = true;
+			}
+
+			if ( ! $updated ) {
+				throw new \Exception( esc_html__( 'No form headings provided to update.', 'cartflows' ) );
+			}
+
+			return array(
+				'step_id'  => intval( $step_id ),
+				'headings' => $this->read_checkout_form_headings( $step_id ),
+				'message'  => esc_html__( 'Checkout form headings updated successfully.', 'cartflows' ),
+			);
+
+		} catch ( \Exception $e ) {
+			return $this->error( $e );
+		}
+	}
+
+	/**
+	 * Edit and reorder the existing billing or shipping fields of a checkout step.
+	 *
+	 * @since 3.4.0
+	 * @param array $input Validated input.
+	 * @return array|\WP_Error
+	 * @throws \Exception On failure.
+	 */
+	public function update_checkout_fields( $input ) {
+
+		try {
+			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'update-checkout-fields' );
+
+			$step_id = $this->input_get( 'step_id' );
+			$this->assert_checkout_step( $step_id );
+			$step_id = intval( $step_id );
+
+			$field_type   = (string) $this->input_get( 'field_type' );
+			$edits        = $this->input_get( 'fields', array() );
+			$order        = $this->input_get( 'order', array() );
+			$field_editor = $this->input_get( 'field_editor', null );
+
+			$edits = is_array( $edits ) ? $edits : array();
+			$order = is_array( $order ) ? $order : array();
+
+			$changes_fields = ! empty( $edits ) || ! empty( $order );
+
+			if ( ! $changes_fields && null === $field_editor ) {
+				throw new \Exception( esc_html__( 'No field changes provided to update.', 'cartflows' ) );
+			}
+
+			$fields = $this->get_checkout_field_list( $step_id, $field_type );
+
+			// Input parsing strips all HTML, but labels keep what the field editor allows, so read them raw.
+			$raw_input  = is_object( $input ) ? get_object_vars( $input ) : ( is_array( $input ) ? $input : array() );
+			$raw_fields = isset( $raw_input['fields'] ) && is_array( $raw_input['fields'] ) ? $raw_input['fields'] : array();
+
+			foreach ( $edits as $index => $edit ) {
+				$key = is_array( $edit ) && isset( $edit['key'] ) ? (string) $edit['key'] : '';
+
+				if ( ! isset( $fields[ $key ] ) ) {
+					/* translators: 1: billing or shipping, 2: checkout field key */
+					throw new \Exception( esc_html( sprintf( __( 'Unknown %1$s field: %2$s.', 'cartflows' ), $field_type, $key ) ) );
+				}
+
+				$raw_edit  = isset( $raw_fields[ $index ] ) ? (array) $raw_fields[ $index ] : array();
+				$raw_label = isset( $raw_edit['label'] ) && is_string( $raw_edit['label'] ) ? $raw_edit['label'] : null;
+
+				$fields[ $key ] = $this->apply_checkout_field_edit( $fields[ $key ], $edit, $raw_label );
+			}
+
+			if ( ! empty( $order ) ) {
+				$fields = $this->reorder_checkout_fields( $fields, $order, $field_type );
+			}
+
+			if ( $changes_fields ) {
+				$this->save_checkout_field_list( $step_id, $field_type, $fields );
+			}
+
+			if ( null === $field_editor && $changes_fields ) {
+				$field_editor = 'yes';
+			}
+
+			if ( null !== $field_editor ) {
+				update_post_meta( $step_id, 'wcf-custom-checkout-fields', $field_editor );
+			}
+
+			$saved_fields = $this->get_checkout_field_list( $step_id, $field_type );
+
+			$output = array();
+			foreach ( $saved_fields as $key => $field ) {
+				$output[] = array(
+					'key'         => esc_html( $key ),
+					'label'       => isset( $field['label'] ) ? wp_kses_post( $field['label'] ) : '',
+					'placeholder' => isset( $field['placeholder'] ) ? wp_kses_post( (string) $field['placeholder'] ) : '',
+					'default'     => isset( $field['default'] ) ? wp_kses_post( (string) $field['default'] ) : '',
+					'width'       => isset( $field['width'] ) ? intval( $field['width'] ) : 100,
+					'enabled'     => ! empty( $field['enabled'] ) ? 'yes' : 'no',
+					'required'    => ! empty( $field['required'] ) ? 'yes' : 'no',
+					'optimized'   => ! empty( $field['optimized'] ) ? 'yes' : 'no',
+				);
+			}
+
+			$result = array(
+				'step_id'      => intval( $step_id ),
+				'field_type'   => esc_html( $field_type ),
+				'field_editor' => 'yes' === wcf()->options->get_checkout_meta_value( $step_id, 'wcf-custom-checkout-fields' ) ? 'yes' : 'no',
+				'fields'       => $output,
+				'message'      => esc_html__( 'Checkout fields updated successfully.', 'cartflows' ),
+			);
+
+			// The step settings warn that the Modern Checkout styles keep the email field; say the same here.
+			$edited_keys = array();
+			foreach ( $edits as $edit ) {
+				if ( is_array( $edit ) && isset( $edit['key'] ) && is_string( $edit['key'] ) ) {
+					$edited_keys[] = $edit['key'];
+				}
+			}
+
+			$skin        = get_post_meta( $step_id, 'wcf-checkout-layout', true );
+			$skin        = is_string( $skin ) && '' !== $skin ? $skin : 'modern-checkout';
+			$keeps_email = '' !== $this->get_checkout_layout_override( $step_id ) || in_array( $skin, array( 'modern-checkout', 'modern-one-column' ), true );
+
+			if ( $keeps_email && 'yes' === $result['field_editor'] && in_array( 'billing_email', $edited_keys, true ) && isset( $saved_fields['billing_email'] )
+				&& ( empty( $saved_fields['billing_email']['enabled'] ) || empty( $saved_fields['billing_email']['required'] ) ) ) {
+				$result['notice'] = esc_html__( 'Saved, but the Modern Checkout styles and Instant Layout always show the email field and keep it required, so a hidden or optional billing_email only applies with the other checkout skins.', 'cartflows' );
+			}
+
+			return $result;
+
+		} catch ( \Exception $e ) {
+			return $this->error( $e );
+		}
+	}
+
+	// ============================================================
+	// Checkout Write Helpers
+	// ============================================================
+
+	/**
+	 * Throw unless WooCommerce is active and the ID is a checkout step.
+	 *
+	 * @since 3.4.0
+	 * @param mixed $step_id Step ID from the input.
+	 * @return void
+	 * @throws \Exception When the step is missing or not a checkout.
+	 */
+	private function assert_checkout_step( $step_id ) {
+
+		if ( ! function_exists( 'WC' ) ) {
+			throw new \Exception( esc_html__( 'WooCommerce is required for checkout abilities.', 'cartflows' ) );
+		}
+
+		if ( null === $step_id || 0 === intval( $step_id ) ) {
+			throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
+		}
+
+		if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
+			throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
+		}
+
+		if ( 'checkout' !== get_post_meta( $step_id, 'wcf-step-type', true ) ) {
+			throw new \Exception( esc_html__( 'Step is not a checkout type.', 'cartflows' ) );
+		}
+	}
+
+	/**
+	 * Design input keys mapped to their post meta key, value type and whether they need advanced options.
+	 *
+	 * @since 3.4.0
+	 * @return array<string, array{meta: string, type: string, advanced: bool}>
+	 */
+	private static function checkout_design_map() {
+
+		$setting = function ( $meta, $type, $advanced = true ) {
+			return array(
+				'meta'     => $meta,
+				'type'     => $type,
+				'advanced' => $advanced,
+			);
+		};
+
+		return array(
+			'design_settings'           => $setting( 'wcf-enable-design-settings', 'choice', false ),
+			'primary_color'             => $setting( 'wcf-primary-color', 'color', false ),
+			'font_family'               => $setting( 'wcf-base-font-family', 'font', false ),
+			'advanced_options'          => $setting( 'wcf-advance-options-fields', 'choice', false ),
+			'heading_color'             => $setting( 'wcf-heading-color', 'color' ),
+			'heading_font_family'       => $setting( 'wcf-heading-font-family', 'font' ),
+			'heading_font_weight'       => $setting( 'wcf-heading-font-weight', 'number' ),
+			'field_style'               => $setting( 'wcf-fields-skins', 'choice' ),
+			'field_font_family'         => $setting( 'wcf-input-font-family', 'font' ),
+			'field_font_weight'         => $setting( 'wcf-input-font-weight', 'number' ),
+			'field_size'                => $setting( 'wcf-input-field-size', 'choice' ),
+			'field_tb_padding'          => $setting( 'wcf-field-tb-padding', 'number' ),
+			'field_lr_padding'          => $setting( 'wcf-field-lr-padding', 'number' ),
+			'field_text_color'          => $setting( 'wcf-field-color', 'color' ),
+			'field_bg_color'            => $setting( 'wcf-field-bg-color', 'color' ),
+			'field_border_color'        => $setting( 'wcf-field-border-color', 'color' ),
+			'field_label_color'         => $setting( 'wcf-field-label-color', 'color' ),
+			'button_font_family'        => $setting( 'wcf-button-font-family', 'font' ),
+			'button_font_weight'        => $setting( 'wcf-button-font-weight', 'number' ),
+			'button_size'               => $setting( 'wcf-input-button-size', 'choice' ),
+			'button_tb_padding'         => $setting( 'wcf-submit-tb-padding', 'number' ),
+			'button_lr_padding'         => $setting( 'wcf-submit-lr-padding', 'number' ),
+			'button_text_color'         => $setting( 'wcf-submit-color', 'color' ),
+			'button_text_hover_color'   => $setting( 'wcf-submit-hover-color', 'color' ),
+			'button_bg_color'           => $setting( 'wcf-submit-bg-color', 'color' ),
+			'button_bg_hover_color'     => $setting( 'wcf-submit-bg-hover-color', 'color' ),
+			'button_border_color'       => $setting( 'wcf-submit-border-color', 'color' ),
+			'button_border_hover_color' => $setting( 'wcf-submit-border-hover-color', 'color' ),
+			'section_bg_color'          => $setting( 'wcf-hl-bg-color', 'color' ),
+			'instant_left_bg_color'     => $setting( 'wcf-instant-checkout-left-side-bg-color', 'color', false ),
+			'instant_right_bg_color'    => $setting( 'wcf-instant-checkout-right-side-bg-color', 'color', false ),
+		);
+	}
+
+	/**
+	 * Heading input keys mapped to their post meta key.
+	 *
+	 * @since 3.4.0
+	 * @return array<string, string>
+	 */
+	private static function checkout_form_headings_map() {
+
+		return array(
+			'billing_details_text'    => 'wcf-checkout-billing-details-text',
+			'shipping_details_text'   => 'wcf-checkout-shipping-details-text',
+			'your_order_text'         => 'wcf-checkout-your-order-text',
+			'customer_info_text'      => 'wcf-checkout-customer-info-text',
+			'payment_text'            => 'wcf-checkout-payment-text',
+			'show_validation_message' => 'wcf-enable-checkout-field-validation-text',
+			'validation_message'      => 'wcf-checkout-field-validation-text',
+		);
+	}
+
+	/**
+	 * Read every checkout design setting, keyed like the update-checkout-design input.
+	 *
+	 * @since 3.4.0
+	 * @param int $step_id Checkout step ID.
+	 * @return array<string, string>
+	 */
+	private function read_checkout_design( $step_id ) {
+
+		$design = array();
+
+		foreach ( self::checkout_design_map() as $input_key => $setting ) {
+			$design[ $input_key ] = sanitize_text_field( (string) wcf()->options->get_checkout_meta_value( $step_id, $setting['meta'] ) );
+		}
+
+		// Older steps store the floating-label skin, which the checkout and editor show as modern-label.
+		if ( 'style-one' === $design['field_style'] ) {
+			$design['field_style'] = 'modern-label';
+		}
+
+		// Unset advanced options are off on the checkout; read them as no so the design can be sent back.
+		if ( 'yes' !== $design['advanced_options'] ) {
+			$design['advanced_options'] = 'no';
+		}
+
+		return $design;
+	}
+
+	/**
+	 * Read every checkout form heading, keyed like the update-checkout-form-headings input.
+	 *
+	 * @since 3.4.0
+	 * @param int $step_id Checkout step ID.
+	 * @return array<string, string>
+	 */
+	private function read_checkout_form_headings( $step_id ) {
+
+		$headings = array();
+
+		foreach ( self::checkout_form_headings_map() as $input_key => $meta_key ) {
+			$headings[ $input_key ] = sanitize_text_field( (string) wcf()->options->get_checkout_meta_value( $step_id, $meta_key ) );
+		}
+
+		return $headings;
+	}
+
+	/**
+	 * Validate one design value and turn it into the format the step settings screen saves.
+	 *
+	 * @since 3.4.0
+	 * @param string $input_key Input name, used in error messages.
+	 * @param string $type      Value type from checkout_design_map().
+	 * @param mixed  $value     Parsed input value.
+	 * @return string Value to save; empty string resets the setting.
+	 * @throws \Exception When the value is not valid.
+	 */
+	private function sanitize_checkout_design_value( $input_key, $type, $value ) {
+
+		switch ( $type ) {
+			case 'color':
+				if ( '' === $value ) {
+					return '';
+				}
+
+				$color = sanitize_hex_color( (string) $value );
+				if ( empty( $color ) ) {
+					/* translators: %s: input name */
+					throw new \Exception( esc_html( sprintf( __( '%s must be a hex color, e.g. #1a73e8.', 'cartflows' ), $input_key ) ) );
+				}
+				return $color;
+
+			case 'font':
+				return $this->normalize_font_family( $input_key, (string) $value );
+
+			case 'number':
+				if ( '' === $value ) {
+					return '';
+				}
+
+				$is_whole   = is_int( $value ) || ( is_float( $value ) && floor( $value ) === $value ) || ( is_string( $value ) && ctype_digit( $value ) );
+				$number     = $is_whole ? intval( $value ) : -1;
+				$is_padding = false !== strpos( $input_key, 'padding' );
+				$is_valid   = $is_padding ? ( $number >= 1 && $number <= 200 ) : ( $number >= 100 && $number <= 900 && 0 === $number % 100 );
+				if ( ! $is_valid ) {
+					/* translators: %s: input name */
+					throw new \Exception( esc_html( sprintf( __( 'Invalid value for %s.', 'cartflows' ), $input_key ) ) );
+				}
+				return (string) $number;
+
+			default:
+				return sanitize_text_field( (string) $value );
+		}
+	}
+
+	/**
+	 * Turn a font name into the value the font picker saves: plain for system fonts, quoted with its category for Google fonts.
+	 *
+	 * @since 3.4.0
+	 * @param string $input_key Input name, used in error messages.
+	 * @param string $value     Font name, or a saved value such as "'Roboto', sans-serif".
+	 * @return string
+	 * @throws \Exception When the font is unknown.
+	 */
+	private function normalize_font_family( $input_key, $value ) {
+
+		$value = trim( html_entity_decode( $value, ENT_QUOTES, 'UTF-8' ) );
+		if ( '' === $value ) {
+			return '';
+		}
+
+		$name = preg_match( "/'([^']+)'/", $value, $matches ) ? $matches[1] : trim( explode( ',', $value )[0] );
+
+		foreach ( array_keys( \CartFlows_Font_Families::get_system_fonts() ) as $system_font ) {
+			if ( 0 === strcasecmp( $system_font, $name ) ) {
+				return $system_font;
+			}
+		}
+
+		foreach ( \CartFlows_Font_Families::get_google_fonts() as $google_font => $font_data ) {
+			if ( 0 === strcasecmp( $google_font, $name ) ) {
+				return '\'' . $google_font . '\', ' . (string) wcf_get_prop( $font_data, 'category' );
+			}
+		}
+
+		/* translators: 1: input name, 2: font name */
+		throw new \Exception( esc_html( sprintf( __( '%1$s: unknown font %2$s. Use a system font or a Google font name.', 'cartflows' ), $input_key, $name ) ) );
+	}
+
+	/**
+	 * Drop the cached step CSS (free and Pro) and Google font URL so the next page load rebuilds them.
+	 *
+	 * @since 3.4.0
+	 * @param int $step_id Checkout step ID.
+	 * @return void
+	 */
+	private function clear_checkout_style_cache( $step_id ) {
+		delete_post_meta( $step_id, 'wcf-dynamic-css' );
+		delete_post_meta( $step_id, 'wcf-field-google-font-url' );
+		// Pro caches its own checkout CSS from the primary color and base font.
+		delete_post_meta( $step_id, 'wcf-pro-dynamic-css' );
+	}
+
+	/**
+	 * The billing or shipping fields of a step in display order, as the field editor saves them.
+	 *
+	 * @since 3.4.0
+	 * @param int    $step_id    Checkout step ID.
+	 * @param string $field_type billing or shipping.
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function get_checkout_field_list( $step_id, $field_type ) {
+
+		$available = \Cartflows_Helper::get_checkout_fields( $field_type, $step_id );
+		$saved     = wcf()->options->get_checkout_meta_value( $step_id, 'wcf_field_order_' . $field_type );
+		$fields    = array();
+
+		// The editor drops saved fields that no longer exist, so do the same.
+		if ( is_array( $saved ) && ! empty( $saved ) ) {
+			foreach ( $saved as $key => $field ) {
+				if ( isset( $available[ $key ] ) && is_array( $field ) ) {
+					$fields[ $key ] = $field;
+				}
+			}
+			return $fields;
+		}
+
+		$meta_data = \Cartflows_Checkout_Meta_Data::get_instance();
+
+		foreach ( $available as $key => $field ) {
+			$width   = isset( $field['width'] ) ? $field['width'] : get_post_meta( $step_id, 'wcf-field-width_' . $key, true );
+			$enabled = isset( $field['enabled'] ) ? wc_string_to_bool( $field['enabled'] ) : 'no' !== get_post_meta( $step_id, 'wcf-' . $key, true );
+
+			$field['width']       = $width ? intval( $width ) : $meta_data->get_default_checkout_field_width( $key );
+			$field['enabled']     = $enabled;
+			$field['required']    = isset( $field['required'] ) && wc_string_to_bool( $field['required'] );
+			$field['optimized']   = isset( $field['optimized'] ) && wc_string_to_bool( $field['optimized'] );
+			$field['placeholder'] = isset( $field['placeholder'] ) ? $field['placeholder'] : '';
+			$field['default']     = isset( $field['default'] ) ? $field['default'] : '';
+
+			$fields[ $key ] = $field;
+		}
+
+		return $fields;
+	}
+
+	/**
+	 * Apply one entry of the fields input to a saved field.
+	 *
+	 * @since 3.4.0
+	 * @param array<string, mixed> $field     Saved field.
+	 * @param array<string, mixed> $edit      Changes for the field.
+	 * @param string|null          $raw_label Label as sent, before input parsing stripped its HTML.
+	 * @return array<string, mixed>
+	 * @throws \Exception When a value is not valid.
+	 */
+	private function apply_checkout_field_edit( $field, $edit, $raw_label = null ) {
+
+		// Placeholder and default are plain text; input parsing has already stripped HTML.
+		foreach ( array( 'label', 'placeholder', 'default' ) as $text_key ) {
+			if ( isset( $edit[ $text_key ] ) ) {
+				$field[ $text_key ] = sanitize_text_field( (string) $edit[ $text_key ] );
+			}
+		}
+
+		// The label keeps the HTML the field editor allows, cleaned as the editor saves it.
+		if ( null !== $raw_label ) {
+			$field['label'] = wp_kses_post( trim( $raw_label ) );
+		}
+
+		if ( isset( $edit['width'] ) ) {
+			if ( ! in_array( intval( $edit['width'] ), array( 33, 50, 100 ), true ) ) {
+				throw new \Exception( esc_html__( 'Field width must be 33, 50 or 100.', 'cartflows' ) );
+			}
+			$field['width'] = intval( $edit['width'] );
+		}
+
+		foreach ( array( 'enabled', 'required', 'optimized' ) as $flag ) {
+			if ( ! isset( $edit[ $flag ] ) ) {
+				continue;
+			}
+
+			if ( ! in_array( $edit[ $flag ], array( 'yes', 'no' ), true ) ) {
+				/* translators: %s: field setting name */
+				throw new \Exception( esc_html( sprintf( __( 'Field %s must be yes or no.', 'cartflows' ), $flag ) ) );
+			}
+
+			$field[ $flag ] = 'yes' === $edit[ $flag ];
+		}
+
+		// The editor saves a hidden field as optional.
+		if ( empty( $field['enabled'] ) ) {
+			$field['required'] = false;
+		}
+
+		return $field;
+	}
+
+	/**
+	 * Move the listed fields to the top in the given order; the rest keep their order.
+	 *
+	 * @since 3.4.0
+	 * @param array<string, array<string, mixed>> $fields     Fields in their current order.
+	 * @param array<int, mixed>                   $order      Field keys in the new order.
+	 * @param string                              $field_type billing or shipping, used in error messages.
+	 * @return array<string, array<string, mixed>>
+	 * @throws \Exception When a key is unknown.
+	 */
+	private function reorder_checkout_fields( $fields, $order, $field_type ) {
+
+		$ordered = array();
+
+		foreach ( array_unique( array_map( 'strval', $order ) ) as $key ) {
+			if ( ! isset( $fields[ $key ] ) ) {
+				/* translators: 1: billing or shipping, 2: checkout field key */
+				throw new \Exception( esc_html( sprintf( __( 'Unknown %1$s field: %2$s.', 'cartflows' ), $field_type, $key ) ) );
+			}
+			$ordered[ $key ] = $fields[ $key ];
+		}
+
+		return $ordered + $fields;
+	}
+
+	/**
+	 * Save a field list with fresh priorities, the way the field editor does.
+	 *
+	 * @since 3.4.0
+	 * @param int                                 $step_id    Checkout step ID.
+	 * @param string                              $field_type billing or shipping.
+	 * @param array<string, array<string, mixed>> $fields     Fields in display order.
+	 * @return void
+	 */
+	private function save_checkout_field_list( $step_id, $field_type, $fields ) {
+
+		$priority = 10;
+		foreach ( $fields as $key => $field ) {
+			$fields[ $key ]['priority'] = $priority;
+			$priority                  += 10;
+		}
+
+		update_post_meta( $step_id, 'wcf_field_order_' . $field_type, $fields );
+	}
+
 	// ============================================================
 	// Execute Callbacks — Thank You Read
 	// ============================================================
@@ -1778,7 +2521,7 @@ class Cartflows_Ability_Runtime {
 	 * Get thank you step settings: layout, section visibility, custom text, redirect, and design.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_thankyou_settings( $input ) {
@@ -1797,7 +2540,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -1822,7 +2565,7 @@ class Cartflows_Ability_Runtime {
 			// Redirect settings.
 			$redirect = array(
 				'enabled'      => esc_html( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-show-tq-redirect-section' ) ),
-				'redirect_url' => esc_url( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-tq-redirect-link' ) ),
+				'redirect_url' => esc_url_raw( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-tq-redirect-link' ) ),
 			);
 
 			// Design settings.
@@ -1860,7 +2603,7 @@ class Cartflows_Ability_Runtime {
 	 * Update thank you layout/skin.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_thankyou_layout( $input ) {
@@ -1880,7 +2623,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -1905,7 +2648,7 @@ class Cartflows_Ability_Runtime {
 	 * Update thank you section visibility toggles.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_thankyou_sections( $input ) {
@@ -1924,7 +2667,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -1973,7 +2716,7 @@ class Cartflows_Ability_Runtime {
 	 * Update thank you redirect settings.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_thankyou_redirect( $input ) {
@@ -1992,7 +2735,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -2002,26 +2745,52 @@ class Cartflows_Ability_Runtime {
 
 			$enabled      = $this->input_get( 'enabled', null );
 			$redirect_url = $this->input_get( 'redirect_url', null );
-			$updated      = false;
+			$has_enabled  = null !== $enabled && '' !== $enabled;
 
-			if ( null !== $enabled && '' !== $enabled ) {
-				update_post_meta( $step_id, 'wcf-show-tq-redirect-section', sanitize_text_field( $enabled ) );
-				$updated = true;
-			}
-
-			if ( null !== $redirect_url && '' !== $redirect_url ) {
-				update_post_meta( $step_id, 'wcf-tq-redirect-link', esc_url_raw( $redirect_url ) );
-				$updated = true;
-			}
-
-			if ( ! $updated ) {
+			if ( ! $has_enabled && null === $redirect_url ) {
 				throw new \Exception( esc_html__( 'No redirect settings provided to update.', 'cartflows' ) );
+			}
+
+			// Check the URL before saving anything, so a bad URL changes nothing.
+			$clean_url = null;
+			if ( null !== $redirect_url ) {
+				// Input parsing strips %XX sequences from strings, so validate the URL as sent; esc_url_raw() cleans it.
+				$raw_url      = $this->get_raw_input_value( $input, 'redirect_url' );
+				$redirect_url = is_string( $raw_url ) ? $raw_url : $redirect_url;
+				$redirect_url = is_string( $redirect_url ) ? trim( $redirect_url ) : '';
+
+				if ( '' === $redirect_url ) {
+					// An empty string clears the link, as emptying the field in the step settings does.
+					$clean_url = '';
+				} else {
+					$clean_url = esc_url_raw( $redirect_url, array( 'http', 'https' ) );
+
+					if ( preg_match( '/[\s<>"\']/', $redirect_url ) ) {
+						throw new \Exception( esc_html__( 'redirect_url must not contain spaces, angle brackets or quotes.', 'cartflows' ) );
+					}
+
+					$scheme = wp_parse_url( $clean_url, PHP_URL_SCHEME );
+					$scheme = is_string( $scheme ) ? strtolower( $scheme ) : '';
+
+					// Refuse a URL escaping changed, or one the thank you page's wp_http_validate_url() check would skip.
+					if ( $clean_url !== $redirect_url || ! in_array( $scheme, array( 'http', 'https' ), true ) || ! wp_http_validate_url( $clean_url ) ) {
+						throw new \Exception( esc_html__( 'redirect_url must be a full http:// or https:// URL on port 80, 443 or 8080, with no user name or password, whose host is this site or resolves to a public address.', 'cartflows' ) );
+					}
+				}
+			}
+
+			if ( $has_enabled ) {
+				update_post_meta( $step_id, 'wcf-show-tq-redirect-section', sanitize_text_field( $enabled ) );
+			}
+
+			if ( null !== $clean_url ) {
+				update_post_meta( $step_id, 'wcf-tq-redirect-link', $clean_url );
 			}
 
 			return array(
 				'step_id'      => intval( $step_id ),
 				'enabled'      => esc_html( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-show-tq-redirect-section' ) ),
-				'redirect_url' => esc_url( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-tq-redirect-link' ) ),
+				'redirect_url' => esc_url_raw( wcf()->options->get_thankyou_meta_value( $step_id, 'wcf-tq-redirect-link' ) ),
 				'message'      => esc_html__( 'Thank you redirect settings updated successfully.', 'cartflows' ),
 			);
 
@@ -2034,7 +2803,7 @@ class Cartflows_Ability_Runtime {
 	 * Update thank you custom text.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_thankyou_custom_text( $input ) {
@@ -2047,19 +2816,24 @@ class Cartflows_Ability_Runtime {
 			}
 
 			$step_id = $this->input_get( 'step_id' );
-			$text    = $this->input_get( 'text' );
+			// Null when left out. An empty string is allowed: it resets the page to the default WooCommerce message.
+			$text = $this->input_get( 'text', null );
 
 			if ( null === $step_id || 0 === intval( $step_id ) ) {
 				throw new \Exception( esc_html__( 'Invalid step ID.', 'cartflows' ) );
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
 			if ( 'thankyou' !== $step_type ) {
 				throw new \Exception( esc_html__( 'Step is not a thank you type.', 'cartflows' ) );
+			}
+
+			if ( null === $text ) {
+				throw new \Exception( esc_html__( 'Required field text is missing. Send an empty string to show the default WooCommerce message.', 'cartflows' ) );
 			}
 
 			update_post_meta( $step_id, 'wcf-tq-text', sanitize_text_field( $text ) );
@@ -2083,7 +2857,7 @@ class Cartflows_Ability_Runtime {
 	 * Get optin step settings: product, button text, pass-fields config.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_optin_settings( $input ) {
@@ -2102,7 +2876,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -2158,7 +2932,7 @@ class Cartflows_Ability_Runtime {
 	 * Update optin product assignment.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_optin_product( $input ) {
@@ -2178,7 +2952,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -2192,7 +2966,7 @@ class Cartflows_Ability_Runtime {
 
 			$product_obj = wc_get_product( $product_id );
 			if ( ! $product_obj ) {
-				throw new \Exception( esc_html__( 'WooCommerce product not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'WooCommerce product not found.', 'cartflows' ), 404 );
 			}
 
 			if ( ! $product_obj->is_type( 'simple' ) ) {
@@ -2225,7 +2999,7 @@ class Cartflows_Ability_Runtime {
 	 * Update optin submit button text.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_optin_button_text( $input ) {
@@ -2245,7 +3019,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -2274,7 +3048,7 @@ class Cartflows_Ability_Runtime {
 	 * Update optin pass-fields settings.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_optin_pass_fields( $input ) {
@@ -2293,7 +3067,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
-				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
 			}
 
 			$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
@@ -2362,14 +3136,14 @@ class Cartflows_Ability_Runtime {
 
 			$slug           = get_post_field( 'post_name', $step_id );
 			$next_step_link = wcf()->utils->get_linking_url(
-				array( 'id' => $step_id )
+				array( 'class' => 'wcf-next-step' )
 			);
 			$disable_step   = get_post_meta( $step_id, 'wcf-disable-step', true );
 
 			return array(
 				'step_id'        => intval( $step_id ),
 				'slug'           => esc_html( $slug ),
-				'next_step_link' => esc_url( $next_step_link ),
+				'next_step_link' => esc_url_raw( $next_step_link ),
 				'disable_step'   => esc_html( ! empty( $disable_step ) ? $disable_step : 'no' ),
 			);
 
@@ -2386,7 +3160,7 @@ class Cartflows_Ability_Runtime {
 	 * Get email report settings: enabled status, recipient list, next scheduled time.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_email_report_settings( $input ) {
@@ -2426,7 +3200,7 @@ class Cartflows_Ability_Runtime {
 	 * Update email report settings: toggle enabled, update recipient list.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_email_report_settings( $input ) {
@@ -2476,7 +3250,7 @@ class Cartflows_Ability_Runtime {
 	 * Get flow mapping for a single WooCommerce product.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function get_product_flow_mapping( $input ) {
@@ -2522,7 +3296,7 @@ class Cartflows_Ability_Runtime {
 	 * List all WooCommerce products that have a flow mapping.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function list_product_flow_mappings( $input ) {
@@ -2601,7 +3375,7 @@ class Cartflows_Ability_Runtime {
 	 *
 	 * Mirrors the conditions in Cartflows_Wd_Flow_Product_Actions::redirect_to_next_flow_step().
 	 *
-	 * @since x.x.x
+	 * @since 3.3.0
 	 * @param \WC_Product $product Product.
 	 * @param int         $flow_id Mapped flow ID.
 	 * @return bool
@@ -2621,7 +3395,7 @@ class Cartflows_Ability_Runtime {
 	 * Update flow mapping on a WooCommerce product.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function update_product_flow_mapping( $input ) {
@@ -2641,21 +3415,30 @@ class Cartflows_Ability_Runtime {
 				throw new \Exception( esc_html__( 'Invalid product ID.', 'cartflows' ) );
 			}
 
-			$flow_id          = $this->input_get( 'flow_id', '' );
-			$add_to_cart_text = $this->input_get( 'add_to_cart_text', '' );
+			$flow_id = $this->input_get( 'flow_id', '' );
+			// Null when left out; an empty string clears the text, as saving the product with the field emptied does.
+			$add_to_cart_text = $this->input_get( 'add_to_cart_text', null );
+
+			if ( '' === $flow_id && null === $add_to_cart_text ) {
+				throw new \Exception( esc_html__( 'No mapping changes provided. Send flow_id, add_to_cart_text or both.', 'cartflows' ) );
+			}
 
 			if ( '' !== $flow_id ) {
 				$flow_id = intval( $flow_id );
 
-				// Validate flow exists if non-zero.
-				if ( $flow_id > 0 && get_post_type( $flow_id ) !== CARTFLOWS_FLOW_POST_TYPE ) {
-					throw new \Exception( esc_html__( 'Invalid flow ID. Flow does not exist.', 'cartflows' ) );
+				if ( $flow_id < 0 ) {
+					throw new \Exception( esc_html__( 'flow_id must not be negative. Send 0 to clear the mapping.', 'cartflows' ) );
 				}
 
-				$product->update_meta_data( 'cartflows_redirect_flow_id', $flow_id );
+				// Validate flow exists if non-zero.
+				if ( $flow_id > 0 && get_post_type( $flow_id ) !== CARTFLOWS_FLOW_POST_TYPE ) {
+					throw new \Exception( esc_html__( 'Invalid flow ID. Flow does not exist.', 'cartflows' ), 404 );
+				}
+
+				$product->update_meta_data( 'cartflows_redirect_flow_id', (string) $flow_id );
 			}
 
-			if ( '' !== $add_to_cart_text ) {
+			if ( null !== $add_to_cart_text ) {
 				$product->update_meta_data( 'cartflows_add_to_cart_text', sanitize_text_field( $add_to_cart_text ) );
 			}
 
@@ -2690,7 +3473,7 @@ class Cartflows_Ability_Runtime {
 	 * Create a new empty funnel.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function create_flow( $input ) {
@@ -2698,8 +3481,9 @@ class Cartflows_Ability_Runtime {
 		try {
 			$this->init( $input, CARTFLOWS_ABILITY_API_NAMESPACE . 'create-flow' );
 
-			$title  = $this->input_get( 'title' );
-			$status = $this->input_get( 'status' );
+			$title          = $this->input_get( 'title' );
+			$status         = $this->input_get( 'status' );
+			$instant_layout = $this->input_get( 'instant_layout' );
 
 			if ( empty( $title ) ) {
 				throw new \Exception( esc_html__( 'Funnel title cannot be empty.', 'cartflows' ) );
@@ -2715,16 +3499,24 @@ class Cartflows_Ability_Runtime {
 			);
 
 			if ( is_wp_error( $new_flow_id ) || ! $new_flow_id ) {
-				throw new \Exception( esc_html__( 'Failed to create funnel.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to create funnel.', 'cartflows' ), 500 );
 			}
 
 			update_post_meta( $new_flow_id, 'wcf-steps', array() );
 
+			// On by default, like a funnel created from scratch in the admin.
+			update_post_meta( $new_flow_id, 'instant-layout-style', $instant_layout );
+
+			if ( 'yes' === $instant_layout ) {
+				\Cartflows_Helper::record_instant_layout_enabled( $new_flow_id, false );
+			}
+
 			return array(
-				'flow_id'  => intval( $new_flow_id ),
-				'title'    => esc_html( get_the_title( $new_flow_id ) ),
-				'status'   => esc_html( get_post_status( $new_flow_id ) ),
-				'edit_url' => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $new_flow_id ) ),
+				'flow_id'        => intval( $new_flow_id ),
+				'title'          => esc_html( get_the_title( $new_flow_id ) ),
+				'status'         => esc_html( get_post_status( $new_flow_id ) ),
+				'instant_layout' => $instant_layout,
+				'edit_url'       => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $new_flow_id ) ),
 			);
 
 		} catch ( \Exception $e ) {
@@ -2736,7 +3528,7 @@ class Cartflows_Ability_Runtime {
 	 * Create a new step and attach it to a funnel.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function create_step( $input ) {
@@ -2753,7 +3545,7 @@ class Cartflows_Ability_Runtime {
 			}
 
 			if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
-				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
 			if ( empty( $title ) ) {
@@ -2762,46 +3554,16 @@ class Cartflows_Ability_Runtime {
 
 			// Upsell/downsell require CartFlows Pro.
 			if ( in_array( $type, array( 'upsell', 'downsell' ), true ) ) {
-				throw new \Exception( esc_html__( 'Upsell and Downsell steps require CartFlows Pro.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Upsell and Downsell steps require CartFlows Pro.', 'cartflows' ), 403 );
 			}
 
-			$new_step_id = wp_insert_post(
-				array(
-					'post_type'   => CARTFLOWS_STEP_POST_TYPE,
-					'post_title'  => sanitize_text_field( $title ),
-					'post_status' => 'publish',
-				)
-			);
+			// The admin's "add step" path: page template, step order and cartflows_after_create_step.
+			$new_step_id = \CartFlows_Importer::get_instance()->create_step( $flow_id, $type, sanitize_text_field( $title ) );
 
 			if ( is_wp_error( $new_step_id ) || ! $new_step_id ) {
-				throw new \Exception( esc_html__( 'Failed to create step.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to create step.', 'cartflows' ), 500 );
 			}
 
-			// Set step meta.
-			update_post_meta( $new_step_id, 'wcf-flow-id', $flow_id );
-			update_post_meta( $new_step_id, 'wcf-step-type', $type );
-
-			// Set taxonomy terms.
-			wp_set_object_terms( $new_step_id, $type, CARTFLOWS_TAXONOMY_STEP_TYPE );
-			wp_set_object_terms( $new_step_id, 'flow-' . $flow_id, CARTFLOWS_TAXONOMY_STEP_FLOW );
-
-			// Append to flow's wcf-steps meta.
-			$flow_steps = get_post_meta( $flow_id, 'wcf-steps', true );
-			if ( ! is_array( $flow_steps ) ) {
-				$flow_steps = array();
-			}
-
-			$flow_steps[] = array(
-				'id'    => intval( $new_step_id ),
-				'title' => sanitize_text_field( $title ),
-				'type'  => $type,
-			);
-
-			if ( method_exists( '\Cartflows_Helper', 'get_instance' ) ) {
-				$flow_steps = \Cartflows_Helper::get_instance()->maybe_update_flow_steps( $flow_id, $flow_steps );
-			}
-
-			update_post_meta( $flow_id, 'wcf-steps', $flow_steps );
 			AdminHelper::clear_cache();
 
 			return array(
@@ -2809,7 +3571,7 @@ class Cartflows_Ability_Runtime {
 				'flow_id'  => intval( $flow_id ),
 				'title'    => esc_html( get_the_title( $new_step_id ) ),
 				'type'     => esc_html( $type ),
-				'edit_url' => esc_url( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
+				'edit_url' => esc_url_raw( admin_url( 'admin.php?page=cartflows&path=flows&action=wcf-edit-flow&flow_id=' . $flow_id ) ),
 			);
 
 		} catch ( \Exception $e ) {
@@ -2825,7 +3587,7 @@ class Cartflows_Ability_Runtime {
 	 * List available flow templates from the cached library.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function list_flow_templates( $input ) {
@@ -2904,7 +3666,7 @@ class Cartflows_Ability_Runtime {
 					'categories'    => array_map( 'sanitize_text_field', $categories ),
 					'step_count'    => count( $flow_steps ),
 					'step_types'    => array_map( 'sanitize_text_field', $flow_step_types ),
-					'thumbnail_url' => esc_url( (string) $thumbnail ),
+					'thumbnail_url' => esc_url_raw( (string) $thumbnail ),
 				);
 			}
 
@@ -2933,7 +3695,7 @@ class Cartflows_Ability_Runtime {
 	 * Import a flow template from the CartFlows cloud library.
 	 *
 	 * @param array $input Validated input.
-	 * @return array
+	 * @return array|\WP_Error
 	 * @throws \Exception On failure.
 	 */
 	public function import_flow_template( $input ) {
@@ -2969,7 +3731,7 @@ class Cartflows_Ability_Runtime {
 			$license_status = isset( $response['data']['licence_status'] ) ? $response['data']['licence_status'] : '';
 
 			if ( 'valid' !== $license_status && ! _is_cartflows_pro() ) {
-				throw new \Exception( esc_html__( 'This template requires CartFlows Pro. Please upgrade to import premium templates.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'This template requires CartFlows Pro. Please upgrade to import premium templates.', 'cartflows' ), 403 );
 			}
 
 			// Extract the flow title.
@@ -2986,7 +3748,7 @@ class Cartflows_Ability_Runtime {
 			);
 
 			if ( is_wp_error( $new_flow_id ) || ! $new_flow_id ) {
-				throw new \Exception( esc_html__( 'Failed to create funnel from template.', 'cartflows' ) );
+				throw new \Exception( esc_html__( 'Failed to create funnel from template.', 'cartflows' ), 500 );
 			}
 
 			update_post_meta( $new_flow_id, 'wcf-steps', array() );
@@ -3257,7 +4019,8 @@ class Cartflows_Ability_Runtime {
 	 */
 	public function input_parse( $input, $ability_name ) {
 
-		$this->input = array();
+		$this->input   = array();
+		$this->omitted = array();
 
 		if ( is_a( $input, 'WP_REST_Request' ) ) {
 			$input = $input->get_json_params();
@@ -3286,12 +4049,13 @@ class Cartflows_Ability_Runtime {
 
 		foreach ( $input_schema['properties'] as $name => $prop ) {
 
-			$type      = isset( $prop['type'] ) ? strtolower( $prop['type'] ) : 'string';
+			$type      = isset( $prop['type'] ) ? $prop['type'] : 'string';
+			$type      = is_array( $type ) ? 'scalar' : strtolower( $type );
 			$raw_value = array_key_exists( $name, $input ) ? $input[ $name ] : null;
 
-			// Required check BEFORE defaults.
+			// Required check BEFORE defaults; a string that sanitizes to empty (e.g. whitespace) is missing too.
 			$is_required = in_array( $name, $required_fields, true );
-			if ( $is_required && ( null === $raw_value || '' === $raw_value ) ) {
+			if ( $is_required && ( null === $raw_value || '' === $raw_value || ( is_string( $raw_value ) && '' === sanitize_text_field( $raw_value ) ) ) ) {
 				throw new \Exception(
 					sprintf(
 						/* translators: %s: field name */
@@ -3304,6 +4068,12 @@ class Cartflows_Ability_Runtime {
 			// Apply schema default if value not provided.
 			if ( null === $raw_value && isset( $prop['default'] ) ) {
 				$raw_value = $prop['default'];
+			}
+
+			// Left out with no default: input_get() returns the caller's fallback for it.
+			$omitted = null === $raw_value;
+			if ( $omitted ) {
+				$this->omitted[ $name ] = true;
 			}
 
 			// Type-appropriate zero value if still null.
@@ -3348,6 +4118,19 @@ class Cartflows_Ability_Runtime {
 						? sanitize_text_field( $value )
 						: sanitize_text_field( strval( $value ) );
 					break;
+				case 'scalar':
+					if ( is_string( $value ) ) {
+						$value = sanitize_text_field( $value );
+					} elseif ( ! is_int( $value ) && ! is_float( $value ) ) {
+						throw new \Exception(
+							sprintf(
+								/* translators: %s: field name */
+								esc_html__( 'Invalid value for %s.', 'cartflows' ),
+								esc_html( $name )
+							)
+						);
+					}
+					break;
 				case 'array':
 					if ( ! is_array( $value ) ) {
 						$value = array();
@@ -3365,8 +4148,18 @@ class Cartflows_Ability_Runtime {
 					break;
 			}
 
-			// Enum validation.
-			if ( isset( $prop['enum'] ) && is_array( $prop['enum'] ) ) {
+			if ( isset( $prop['format'] ) && 'date' === $prop['format'] && '' !== $value && ! self::is_valid_date( (string) $value ) ) {
+				throw new \Exception(
+					sprintf(
+						/* translators: %s: field name */
+						esc_html__( '%s must be a date in YYYY-MM-DD format.', 'cartflows' ),
+						esc_html( $name )
+					)
+				);
+			}
+
+			// Enum validation; skipped for a left-out field, whose zero value isn't the caller's choice.
+			if ( ! $omitted && isset( $prop['enum'] ) && is_array( $prop['enum'] ) ) {
 				if ( ! in_array( $value, $prop['enum'], true ) ) {
 					throw new \Exception(
 						sprintf(
@@ -3395,7 +4188,12 @@ class Cartflows_Ability_Runtime {
 	public function input_get( $name, $default = '__CARTFLOWS_NO_DEFAULT__' ) {
 
 		if ( false === $this->input ) {
-			throw new \Exception( esc_html__( 'Inputs not parsed.', 'cartflows' ) );
+			throw new \Exception( esc_html__( 'Inputs not parsed.', 'cartflows' ), 500 );
+		}
+
+		// A left-out field returns the caller's fallback rather than its zero value.
+		if ( isset( $this->omitted[ $name ] ) && '__CARTFLOWS_NO_DEFAULT__' !== $default ) {
+			return $default;
 		}
 
 		if ( ! array_key_exists( $name, $this->input ) ) {
@@ -3407,7 +4205,8 @@ class Cartflows_Ability_Runtime {
 					/* translators: %s: property name */
 					esc_html__( 'Property %s not found.', 'cartflows' ),
 					esc_html( $name )
-				)
+				),
+				500
 			);
 		}
 
@@ -3448,30 +4247,59 @@ class Cartflows_Ability_Runtime {
 	}
 
 	/**
-	 * Build a structured error response.
+	 * Reject a date range whose start is after its end, so analytics never return silent zeros.
 	 *
-	 * Only exposes file/line info when WP_DEBUG is enabled.
+	 * @since 3.4.0
+	 * @param string $from     Start date (YYYY-MM-DD).
+	 * @param string $to       End date (YYYY-MM-DD).
+	 * @param string $from_key Input name of the start date.
+	 * @param string $to_key   Input name of the end date.
+	 * @return void
+	 * @throws \Exception When the range is reversed.
+	 */
+	protected function validate_date_range( $from, $to, $from_key, $to_key ) {
+
+		if ( $from > $to ) {
+			/* translators: 1: start date input name, 2: end date input name. */
+			throw new \Exception( esc_html( sprintf( __( '%1$s must be on or before %2$s.', 'cartflows' ), $from_key, $to_key ) ) );
+		}
+	}
+
+	/**
+	 * Whether a string is a real calendar date in YYYY-MM-DD format.
+	 *
+	 * @since 3.4.0
+	 * @param string $date Date string.
+	 * @return bool
+	 */
+	protected static function is_valid_date( $date ) {
+
+		$parsed = \DateTime::createFromFormat( '!Y-m-d', $date );
+
+		return $parsed && $parsed->format( 'Y-m-d' ) === $date;
+	}
+
+	/**
+	 * Turn a failure into a WP_Error, so REST and MCP report it as an error.
+	 *
+	 * The HTTP status comes from the exception code (404, 403, 500), else 400. File and line only with WP_DEBUG.
 	 *
 	 * @param \Exception $e The exception.
-	 * @return array
+	 * @return \WP_Error
 	 */
 	public function error( $e ) {
 
-		$error = array(
-			'error' => array(
-				'code'    => 'cartflows_error',
-				'message' => esc_html( $e->getMessage() ),
-			),
-		);
+		$code = (int) $e->getCode();
+		$data = array( 'status' => $code >= 400 && $code < 600 ? $code : 400 );
 
 		if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-			$error['error']['debug'] = array(
+			$data['debug'] = array(
 				'file' => $e->getFile(),
 				'line' => $e->getLine(),
 			);
 		}
 
-		return $error;
+		return new \WP_Error( 'cartflows_error', esc_html( $e->getMessage() ), $data );
 	}
 
 	/**
