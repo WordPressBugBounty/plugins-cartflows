@@ -41,6 +41,9 @@ class Cartflows_Wd_Flow_Actions {
 
 		// Modern Cart's AJAX add to cart applies its own redirect filter instead of the WooCommerce one.
 		add_filter( 'moderncart_woocommerce_add_to_cart_redirect', array( $this, 'redirect_to_next_flow_step' ), 10, 2 );
+
+		// Before WC_Cart::calculate_totals() at 20, which saves the cart to the session.
+		add_action( 'woocommerce_add_to_cart', array( $this, 'link_landing_product_to_flow' ), 10, 2 );
 	}
 
 	/**
@@ -63,7 +66,7 @@ class Cartflows_Wd_Flow_Actions {
 	 */
 	public function add_cf_hidden_fields() {
 
-		global $post, $wcf_step;
+		global $post, $wcf_step, $product;
 
 		if ( $post && $wcf_step ) {
 
@@ -72,7 +75,64 @@ class Cartflows_Wd_Flow_Actions {
 
 			echo '<input type="hidden" name="wcf-flow-id" value="' . absint( $flow_id ) . '"/>';
 			echo '<input type="hidden" name="wcf-step-id" value="' . absint( $step_id ) . '"/>';
+
+			if ( $product instanceof WC_Product ) {
+				echo '<input type="hidden" name="wcf-step-token" value="' . esc_attr( $this->get_landing_form_token( absint( $step_id ), $product->get_id() ) ) . '"/>';
+			}
 		}
+	}
+
+	/**
+	 * Link a product added with a landing step's button to that step's funnel.
+	 * The order is tagged with the funnel only if the shopper then checks out on it.
+	 *
+	 * @param string $cart_item_key Cart item key.
+	 * @param int    $product_id    Added product ID.
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function link_landing_product_to_flow( $cart_item_key, $product_id ) {
+
+		//phpcs:disable WordPress.Security.NonceVerification.Recommended -- the token ties the step to the product.
+		$step_id         = isset( $_REQUEST['wcf-step-id'] ) ? absint( $_REQUEST['wcf-step-id'] ) : 0;
+		$form_product_id = isset( $_REQUEST['add-to-cart'] ) ? absint( $_REQUEST['add-to-cart'] ) : 0;
+		$token           = isset( $_REQUEST['wcf-step-token'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['wcf-step-token'] ) ) : '';
+		//phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+		if ( ! $step_id || ! $form_product_id || ! hash_equals( $this->get_landing_form_token( $step_id, $form_product_id ), $token ) ) {
+			return;
+		}
+
+		$product_id = absint( $product_id );
+
+		// A grouped form adds its child products, so accept those as well as the form's own product.
+		if ( $product_id !== $form_product_id ) {
+			$form_product = wc_get_product( $form_product_id );
+
+			if ( ! $form_product instanceof WC_Product_Grouped || ! in_array( $product_id, array_map( 'absint', $form_product->get_children() ), true ) ) {
+				return;
+			}
+		}
+
+		$flow_id = absint( Cartflows_Utils::get_instance()->get_flow_id_from_step_id( $step_id ) );
+
+		// Set on the stored line, not as cart item data, so it still merges with the same product.
+		if ( $flow_id && isset( WC()->cart->cart_contents[ $cart_item_key ] ) ) {
+			WC()->cart->cart_contents[ $cart_item_key ]['wcf_linked_flow_id'] = $flow_id;
+		}
+	}
+
+	/**
+	 * Sign the step and product of a landing form, so neither can be swapped in the request.
+	 *
+	 * @param int $step_id    Landing step ID.
+	 * @param int $product_id Product the form adds.
+	 * @since x.x.x
+	 * @return string
+	 */
+	private function get_landing_form_token( $step_id, $product_id ) {
+
+		return wp_hash( 'wcf-landing-form|' . $step_id . '|' . $product_id );
 	}
 
 	/**

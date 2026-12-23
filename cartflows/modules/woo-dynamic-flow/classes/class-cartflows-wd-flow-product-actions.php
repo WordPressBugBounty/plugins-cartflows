@@ -44,6 +44,32 @@ class Cartflows_Wd_Flow_Product_Actions {
 	}
 
 	/**
+	 * Whether adding this product sends the shopper into the given funnel.
+	 * Read-only twin of the checks in redirect_to_next_flow_step().
+	 *
+	 * @param int $product_id Product ID (the parent ID for a variation).
+	 * @param int $flow_id    Funnel ID.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	public function is_redirected_to_flow( $product_id, $flow_id ) {
+
+		$product = wc_get_product( $product_id );
+
+		if ( ! $product instanceof WC_Product ) {
+			return false;
+		}
+
+		$redirect_flow_id = $product->get_meta( 'cartflows_redirect_flow_id' );
+
+		return $flow_id > 0
+			&& is_scalar( $redirect_flow_id )
+			&& intval( $redirect_flow_id ) === $flow_id
+			&& 'no' !== $product->get_meta( 'cartflows_redirect_add_to_cart' )
+			&& 'publish' === get_post_status( $flow_id );
+	}
+
+	/**
 	 * Redirect to flow step.
 	 *
 	 * @param string     $redirect_url Flow URL.

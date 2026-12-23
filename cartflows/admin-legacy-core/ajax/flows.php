@@ -104,7 +104,16 @@ class Flows extends AjaxBase {
 		$flows  = array();
 		$export = \CartFlows_Importer::get_instance();
 		foreach ( $flow_ids as $key => $flow_id ) {
+			// Skip any ID that is not a funnel the current user may edit (IDOR guard).
+			if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+				continue;
+			}
 			$flows[] = $export->get_flow_export_data( $flow_id );
+		}
+
+		// None of the supplied IDs was a funnel the user may export.
+		if ( empty( $flows ) ) {
+			wp_send_json_error( array( 'message' => __( 'No Funnels to export.', 'cartflows' ) ) );
 		}
 
 		$response_data = array(
@@ -488,6 +497,11 @@ class Flows extends AjaxBase {
 			wp_send_json_error( $response_data );
 		}
 
+		// Per-flow ownership: only clone a funnel the current user may edit.
+		if ( ! $this->user_can_edit_flow( $post_id ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
+		}
+
 		/**
 		 * And all the original post data then
 		 */
@@ -556,6 +570,9 @@ class Flows extends AjaxBase {
 		$flow_steps     = get_post_meta( $post_id, 'wcf-steps', true );
 		$new_flow_steps = array();
 
+		// Origin step ID => cloned step ID, used to repoint routing meta after cloning.
+		$step_id_map = array();
+
 		/* Set Steps Empty */
 		update_post_meta( $new_flow_id, 'wcf-steps', $new_flow_steps );
 
@@ -563,7 +580,13 @@ class Flows extends AjaxBase {
 
 			foreach ( $flow_steps as $index => $step_data ) {
 
-				$step_id   = $step_data['id'];
+				$step_id = $step_data['id'];
+
+				// Only clone genuine steps of this flow, so a tampered wcf-steps cannot copy a foreign post (IDOR).
+				if ( ! $this->is_step_in_flow( $step_id, $post_id ) ) {
+					continue;
+				}
+
 				$step_type = get_post_meta( $step_id, 'wcf-step-type', true );
 
 				$step_object = get_post( $step_id );
@@ -592,6 +615,11 @@ class Flows extends AjaxBase {
 				 */
 				$new_step_id = wp_insert_post( $step_args );
 
+				// wp_insert_post() returns the new id or 0 on failure here ($wp_error defaults false).
+				if ( $new_step_id ) {
+					$step_id_map[ absint( $step_id ) ] = absint( $new_step_id );
+				}
+
 				// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
 				\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
@@ -618,6 +646,9 @@ class Flows extends AjaxBase {
 
 		/* Update New Flow Step Post Meta */
 		update_post_meta( $new_flow_id, 'wcf-steps', $new_flow_steps );
+
+		// Repoint routing meta from the origin's steps to the clones, or the clone's offers lead into the origin funnel.
+		\Cartflows_Helper::remap_cloned_step_ids( $step_id_map, $new_flow_steps );
 
 		/* Clear Page Builder Cache */
 		AdminHelper::clear_cache();
@@ -1018,6 +1049,11 @@ class Flows extends AjaxBase {
 			wp_send_json( $response_data );
 		}
 
+		// Per-flow ownership: only the funnel's own editor may reorder its steps.
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			wp_send_json( $response_data );
+		}
+
 		if ( empty( $step_ids ) ) {
 			wp_send_json(
 				array(
@@ -1040,6 +1076,11 @@ class Flows extends AjaxBase {
 		$new_flow_steps = array();
 
 		foreach ( $step_ids as $index => $step_id ) {
+
+			// Only reorder genuine steps of this flow; never write a foreign post ID into wcf-steps (IDOR).
+			if ( ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+				continue;
+			}
 
 			$new_flow_step_data = array();
 

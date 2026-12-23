@@ -17,6 +17,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 class CartFlows_Ai_Utils {
 
 	/**
+	 * Prefix that marks an account_ref token, so the credit server can tell it from a
+	 * license key (both are UUIDs). The header value is base64( 'ref:' . account_ref ).
+	 *
+	 * @since x.x.x
+	 * @var string
+	 */
+	const ACCOUNT_REF_TOKEN_PREFIX = 'ref:';
+
+	/**
 	 * Singleton instance.
 	 *
 	 * @var self|null
@@ -55,17 +64,20 @@ class CartFlows_Ai_Utils {
 	 * @return string|WP_Error
 	 */
 	public function get_auth_token() {
-		$auth_token = $this->get_auth_data( 'user_email' );
-		$token      = '';
+		$account_ref = class_exists( 'Cartflows_Ai_Auth' ) ? Cartflows_Ai_Auth::get_account_ref() : '';
 
-		if ( ! is_wp_error( $auth_token ) && is_string( $auth_token ) ) {
-			$token = sanitize_text_field( $auth_token );
+		if ( '' !== $account_ref ) {
+			$token = self::ACCOUNT_REF_TOKEN_PREFIX . $account_ref;
+		} else {
+			// Transition only: an email-only connection sends the email until it reconnects or is refused.
+			$token = class_exists( 'Cartflows_Ai_Auth' ) ? Cartflows_Ai_Auth::get_legacy_email() : '';
 		}
 
+		// Pro has a license-key filter for this, but does not load it yet (cartflows-pro#1575).
 		$token = apply_filters( 'cartflows_content_generation_auth_token', $token );
 
 		if ( empty( $token ) || is_wp_error( $token ) ) {
-			return new WP_Error( 'no_auth_token', __( 'No authentication token found. Please connect your account.', 'cartflows' ) );
+			return $this->get_no_token_error();
 		}
 
 		if ( ! is_string( $token ) ) {
@@ -73,6 +85,55 @@ class CartFlows_Ai_Utils {
 		}
 
 		return sanitize_text_field( $token );
+	}
+
+	/**
+	 * The error returned when there is no token to send.
+	 *
+	 * The code stays `no_auth_token`, which callers already read as "not connected".
+	 *
+	 * @since x.x.x
+	 * @return WP_Error
+	 */
+	private function get_no_token_error() {
+		if ( class_exists( 'Cartflows_Ai_Auth' ) && Cartflows_Ai_Auth::needs_reconnect() ) {
+			return new WP_Error( 'no_auth_token', __( 'Reconnect your CartFlows account to keep using AI.', 'cartflows' ) );
+		}
+
+		return new WP_Error( 'no_auth_token', __( 'No authentication token found. Please connect your account.', 'cartflows' ) );
+	}
+
+	/**
+	 * Forget the token after the credit server answers `401 reconnect_required`.
+	 *
+	 * Only for a `ref:` token or the old email; a license key rejection or other error is ignored.
+	 *
+	 * @since x.x.x
+	 * @param mixed  $response   Response from wp_remote_*().
+	 * @param string $auth_token Token that was sent.
+	 * @return void
+	 */
+	private function maybe_forget_rejected_token( $response, $auth_token ) {
+		if ( ! is_array( $response ) || ! class_exists( 'Cartflows_Ai_Auth' ) || 401 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return;
+		}
+
+		$body = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+
+		if ( ! is_array( $body ) || ! isset( $body['code'] ) || 'reconnect_required' !== $body['code'] ) {
+			return;
+		}
+
+		if ( 0 === strpos( $auth_token, self::ACCOUNT_REF_TOKEN_PREFIX ) ) {
+			Cartflows_Ai_Auth::forget_account_ref( substr( $auth_token, strlen( self::ACCOUNT_REF_TOKEN_PREFIX ) ) );
+			return;
+		}
+
+		$legacy_email = Cartflows_Ai_Auth::get_legacy_email();
+
+		if ( '' !== $legacy_email && $legacy_email === $auth_token ) {
+			Cartflows_Ai_Auth::forget_legacy_email();
+		}
 	}
 
 	/**
@@ -86,8 +147,12 @@ class CartFlows_Ai_Utils {
 	public function send_get_request( $route, $timeout = 30 ) {
 		$auth_token = $this->get_auth_token();
 
-		if ( empty( $auth_token ) || is_wp_error( $auth_token ) ) {
-			return new WP_Error( 'no_auth_token', __( 'No authentication token found. Please connect your account.', 'cartflows' ) );
+		if ( is_wp_error( $auth_token ) ) {
+			return $auth_token;
+		}
+
+		if ( empty( $auth_token ) ) {
+			return $this->get_no_token_error();
 		}
 
 		$url = $this->build_credit_system_url( $route );
@@ -107,11 +172,15 @@ class CartFlows_Ai_Utils {
 			// Signature: vip_safe_wp_remote_get( $url, $fallback_value, $threshold, $timeout, $retry, $args ).
 			// $args (with the auth headers) is the 6th argument; the function ignores $args['timeout']
 			// and uses the 4th argument. An empty fallback keeps failures returning a WP_Error.
-			return vip_safe_wp_remote_get( $url, '', 3, $timeout, 20, $args );
+			$response = vip_safe_wp_remote_get( $url, '', 3, $timeout, 20, $args );
+		} else {
+			// phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_remote_get_wp_remote_get
+			$response = wp_remote_get( $url, $args );
 		}
 
-		// phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_remote_get_wp_remote_get
-		return wp_remote_get( $url, $args );
+		$this->maybe_forget_rejected_token( $response, $auth_token );
+
+		return $response;
 	}
 
 	/**
@@ -126,8 +195,12 @@ class CartFlows_Ai_Utils {
 	public function send_api_request( $request_data, $route, $timeout = 30 ) {
 		$auth_token = $this->get_auth_token();
 
-		if ( empty( $auth_token ) || is_wp_error( $auth_token ) ) {
-			return new WP_Error( 'no_auth_token', __( 'No authentication token found. Please connect your account.', 'cartflows' ) );
+		if ( is_wp_error( $auth_token ) ) {
+			return $auth_token;
+		}
+
+		if ( empty( $auth_token ) ) {
+			return $this->get_no_token_error();
 		}
 
 		$url = $this->build_credit_system_url( $route );
@@ -141,7 +214,7 @@ class CartFlows_Ai_Utils {
 		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 		$encoded_token = base64_encode( $auth_token );
 
-		return wp_remote_post(
+		$response = wp_remote_post(
 			$url,
 			array(
 				'headers' => array(
@@ -152,30 +225,10 @@ class CartFlows_Ai_Utils {
 				'timeout' => $timeout, // phpcs:ignore WordPressVIPMinimum.Performance.RemoteRequestTimeout.timeout_timeout
 			)
 		);
-	}
 
-	/**
-	 * Get Auth Data.
-	 *
-	 * @since x.x.x
-	 * @param string $key Optional. Key to retrieve specific data.
-	 * @return array<string, mixed>|string|WP_Error
-	 */
-	protected function get_auth_data( $key = '' ) {
-		$auth_data = get_option( 'cartflows_auth', false );
+		$this->maybe_forget_rejected_token( $response, $auth_token );
 
-		if ( empty( $auth_data ) || ! is_array( $auth_data ) ) {
-			return new WP_Error( 'no_auth_data', __( 'No authentication data found.', 'cartflows' ) );
-		}
-
-		if ( ! empty( $key ) && is_string( $key ) ) {
-			$value = $auth_data[ $key ] ?? null;
-			return is_string( $value )
-				? $value
-				: new WP_Error( 'no_key_found', __( 'No data found for the provided key.', 'cartflows' ) );
-		}
-
-		return $auth_data;
+		return $response;
 	}
 
 	/**

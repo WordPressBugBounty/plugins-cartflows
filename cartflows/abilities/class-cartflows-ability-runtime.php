@@ -606,6 +606,37 @@ class Cartflows_Ability_Runtime {
 	}
 
 	/**
+	 * Require per-funnel edit access, in addition to the ability's capability gate.
+	 *
+	 * @param int $flow_id Flow post ID.
+	 * @return void
+	 * @throws \Exception When the current user cannot edit the funnel.
+	 */
+	private function require_flow_edit( $flow_id ) {
+		$flow_id = (int) $flow_id;
+		if ( $flow_id <= 0 || CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) || ! current_user_can( 'edit_post', $flow_id ) ) {
+			throw new \Exception( esc_html__( 'You do not have permission to edit this funnel.', 'cartflows' ), 403 );
+		}
+	}
+
+	/**
+	 * Whether a step belongs to the given funnel.
+	 *
+	 * @param int $step_id Step post ID.
+	 * @param int $flow_id Flow post ID.
+	 * @return bool
+	 */
+	private function is_step_in_flow( $step_id, $flow_id ) {
+		$step_id = (int) $step_id;
+		$flow_id = (int) $flow_id;
+		if ( $step_id <= 0 || $flow_id <= 0 || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
+			return false;
+		}
+		$step_flow_id = get_post_meta( $step_id, 'wcf-flow-id', true );
+		return is_scalar( $step_flow_id ) && (int) $step_flow_id === $flow_id;
+	}
+
+	/**
 	 * Clone a funnel with all its steps and settings.
 	 *
 	 * @param array $input Validated input.
@@ -628,6 +659,9 @@ class Cartflows_Ability_Runtime {
 			if ( ! $post || CARTFLOWS_FLOW_POST_TYPE !== $post->post_type ) {
 				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
+
+			// Per-funnel ownership: only clone a funnel the current user may edit.
+			$this->require_flow_edit( $flow_id );
 
 			$current_user    = wp_get_current_user();
 			$new_post_author = intval( $current_user->ID );
@@ -668,11 +702,20 @@ class Cartflows_Ability_Runtime {
 			$flow_steps     = get_post_meta( $flow_id, 'wcf-steps', true );
 			$new_flow_steps = array();
 
+			// Origin step ID => cloned step ID, used to repoint routing meta after cloning.
+			$step_id_map = array();
+
 			update_post_meta( $new_flow_id, 'wcf-steps', array() );
 
 			if ( is_array( $flow_steps ) && ! empty( $flow_steps ) ) {
 				foreach ( $flow_steps as $step_data ) {
-					$step_id     = intval( $step_data['id'] );
+					$step_id = intval( $step_data['id'] );
+
+					// Only clone genuine steps of this flow; never copy a foreign post (IDOR).
+					if ( ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+						continue;
+					}
+
 					$step_object = get_post( $step_id );
 					$step_type   = get_post_meta( $step_id, 'wcf-step-type', true );
 
@@ -702,6 +745,8 @@ class Cartflows_Ability_Runtime {
 						continue;
 					}
 
+					$step_id_map[ absint( $step_id ) ] = absint( $new_step_id );
+
 					// Copy the meta with one query; the helper skips _wp_old_slug and clears the clone's meta cache.
 					\Cartflows_Helper::copy_post_meta( $step_id, $new_step_id );
 
@@ -719,6 +764,10 @@ class Cartflows_Ability_Runtime {
 			}
 
 			update_post_meta( $new_flow_id, 'wcf-steps', $new_flow_steps );
+
+			// Repoint routing meta from the origin's steps to the clones, or the clone's offers lead into the origin funnel.
+			\Cartflows_Helper::remap_cloned_step_ids( $step_id_map, $new_flow_steps );
+
 			AdminHelper::clear_cache();
 
 			return array(
@@ -954,6 +1003,9 @@ class Cartflows_Ability_Runtime {
 				throw new \Exception( esc_html__( 'Funnel not found.', 'cartflows' ), 404 );
 			}
 
+			// The ability's capability alone would allow reordering another author's funnel.
+			$this->require_flow_edit( $flow_id );
+
 			if ( empty( $step_ids ) || ! is_array( $step_ids ) ) {
 				throw new \Exception( esc_html__( 'Step IDs array is required.', 'cartflows' ) );
 			}
@@ -1048,6 +1100,10 @@ class Cartflows_Ability_Runtime {
 				if ( CARTFLOWS_FLOW_POST_TYPE !== get_post_type( $flow_id ) ) {
 					continue;
 				}
+				// Per-funnel ownership: only export funnels the current user may edit (IDOR gate).
+				if ( ! current_user_can( 'edit_post', $flow_id ) ) {
+					continue;
+				}
 				$flows[] = $exporter->get_flow_export_data( $flow_id );
 			}
 
@@ -1095,6 +1151,12 @@ class Cartflows_Ability_Runtime {
 
 			if ( get_post_type( $step_id ) !== CARTFLOWS_STEP_POST_TYPE ) {
 				throw new \Exception( esc_html__( 'Step not found.', 'cartflows' ), 404 );
+			}
+
+			// Per-funnel ownership: edit access to the funnel, and the step must belong to it.
+			$this->require_flow_edit( $flow_id );
+			if ( ! $this->is_step_in_flow( $step_id, $flow_id ) ) {
+				throw new \Exception( esc_html__( 'Step does not belong to this funnel.', 'cartflows' ), 403 );
 			}
 
 			$step_object     = get_post( $step_id );

@@ -724,23 +724,29 @@ class Cartflows_Optin_Markup {
 	public function save_optin_fields( $order_id, $posted ) {
 		// We are calling this function on WooCommerce action where nonce is verified.
 		//phpcs:disable WordPress.Security.NonceVerification.Missing
-		if ( isset( $_POST['_wcf_optin_id'] ) ) {
-			$optin_id = intval( $_POST['_wcf_optin_id'] );
-			$flow_id  = isset( $_POST['_wcf_flow_id'] ) ? intval( wp_unslash( $_POST['_wcf_flow_id'] ) ) : 0;
-		}
+		$optin_id = isset( $_POST['_wcf_optin_id'] ) ? intval( $_POST['_wcf_optin_id'] ) : 0;
+
+		// Derive the funnel from the step; a posted _wcf_flow_id could tag the order to another funnel.
+		$flow_id = ! empty( $optin_id ) ? intval( Cartflows_Utils::get_instance()->get_flow_id_from_step_id( $optin_id ) ) : 0;
 
 		if ( ! empty( $flow_id ) && ! empty( $optin_id ) ) {
 
 			$order = wc_get_order( $order_id );
-			if ( CARTFLOWS_STEP_POST_TYPE === get_post_type( $optin_id ) ) {
-				$order->update_meta_data( '_wcf_optin_id', $optin_id );
+
+			// An opt-in is always free, so a posted opt-in id on a paid order is not one.
+			if ( ! $order instanceof WC_Order || (float) $order->get_total() > 0 ) {
+				return;
 			}
 
-			if ( CARTFLOWS_FLOW_POST_TYPE === get_post_type( $flow_id ) ) {
-				$order->update_meta_data( '_wcf_flow_id', $flow_id );
-			}
+			// A step of another type, or a stale ID, must not set the order's funnel.
+			$is_optin_step = CARTFLOWS_STEP_POST_TYPE === get_post_type( $optin_id )
+				&& 'optin' === get_post_meta( $optin_id, 'wcf-step-type', true );
 
-			$order->save();
+			if ( $is_optin_step && CARTFLOWS_FLOW_POST_TYPE === get_post_type( $flow_id ) ) {
+				$order->update_meta_data( '_wcf_optin_id', (string) $optin_id );
+				$order->update_meta_data( '_wcf_flow_id', (string) $flow_id );
+				$order->save();
+			}
 		}
 		//phpcs:enable WordPress.Security.NonceVerification.Missing
 	}

@@ -3,7 +3,7 @@ Contributors: sujaypawar, wpcrafter
 Tags: woocommerce, sales funnels, upsell, order bump, lead generation
 Requires at least: 5.8
 Tested up to: 7.2
-Stable tag: 3.4.0
+Stable tag: 3.4.1
 Requires PHP: 7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -403,6 +403,10 @@ We take plugin security extremely seriously. If you discover a vulnerability, pl
 4. Quickly re-arrange the steps.
 
 == Changelog ==
+
+= Version 3.4.1 - Wednesday, 23rd December 2026 =
+* Fix: Fixed a step added on a Dynamic Offers Default or Condition line in Canvas Mode not being linked.
+* Security Fix: Hardened the security of the plugin.
 
 = Version 3.4.0 - Wednesday, 2nd December 2026 =
 * New: Added an AI & MCP settings tab with a master switch for the CartFlows abilities and a separate switch for the abilities that make changes. Every ability is also available as an MCP tool.

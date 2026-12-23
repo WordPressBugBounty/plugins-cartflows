@@ -143,7 +143,7 @@ if ( ! class_exists( 'Cartflows_Loader' ) ) {
 			define( 'CARTFLOWS_DIR', plugin_dir_path( CARTFLOWS_FILE ) );
 			define( 'CARTFLOWS_URL', plugins_url( '/', CARTFLOWS_FILE ) );
 
-			define( 'CARTFLOWS_VER', '3.4.0' );
+			define( 'CARTFLOWS_VER', '3.4.1' );
 			define( 'CARTFLOWS_SLUG', 'cartflows' );
 			define( 'CARTFLOWS_SETTINGS', 'cartflows_settings' );
 			define( 'CARTFLOWS_NAME', 'CartFlows' );
@@ -475,9 +475,6 @@ if ( ! class_exists( 'Cartflows_Loader' ) ) {
 
 				/* Dashboard widget — funnel performance summary on wp-admin/index.php. */
 				include_once CARTFLOWS_DIR . 'classes/class-cartflows-dashboard-widget.php';
-
-				/* Black Friday 2026 nudges — Dashboard bar and widget box, hidden after 5 December 2026. */
-				include_once CARTFLOWS_DIR . 'classes/class-cartflows-black-friday-nudge.php';
 			}
 
 			/* Admin loader — fork between legacy (admin-legacy-core/) and current (admin-core/) UI. */
@@ -730,8 +727,19 @@ if ( ! class_exists( 'Cartflows_Loader' ) ) {
 		 */
 		public function deactivation_reset() {
 
+			global $wpdb;
+
+			// Only the daily upload clean-up deletes the checkout upload's hourly counts, and it stops below.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'wcf_checkout_uploads_' ) . '%' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
 			// WooCommerce keeps running Action Scheduler once CartFlows is gone, so a hook left queued here fails on every queue run (#2290).
-			if ( ! function_exists( 'as_unschedule_all_actions' ) || ! class_exists( 'Cartflows_Knowledge_Base' ) ) {
+			if ( ! function_exists( 'as_unschedule_all_actions' ) ) {
+				return;
+			}
+
+			as_unschedule_all_actions( 'cartflows_cleanup_checkout_uploads' );
+
+			if ( ! class_exists( 'Cartflows_Knowledge_Base' ) ) {
 				return;
 			}
 

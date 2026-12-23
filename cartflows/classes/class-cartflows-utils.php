@@ -554,7 +554,10 @@ class Cartflows_Utils {
 						'quantity'       => 1,
 						'discount_type'  => '',
 						'discount_value' => '',
-						'unique_id'      => $this->get_unique_id(),
+						// A row saved without a unique_id gets one derived from the step and its position,
+						// so it is the same on every request: the checkout integrity check matches each
+						// cart line to the row it was added for by this id.
+						'unique_id'      => substr( md5( 'wcf-checkout-row|' . $checkout_id . '|' . $in ), 0, 8 ),
 						'add_to_cart'    => $default_add_to_cart,
 					);
 

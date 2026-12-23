@@ -10,7 +10,9 @@ Owns the "start a funnel from a WooCommerce product" path: a per-product CartFlo
 
 The funnel field is shared: Pro's Instant Checkout also reads `cartflows_redirect_flow_id` to choose which checkout Buy Now opens. So the redirect has its own opt-out (`cartflows_redirect_add_to_cart`), and the tab exposes `cartflows_product_tab_after_flow_field` so Pro can render its own opt-out beside it. Free never learns about the Pro setting.
 
-Ownership stops at the redirect URL — cart configuration, step resolution, and the `cartflows_skip_configure_cart` consumer all live outside this module.
+The module also records where a landing button's product came from, as `wcf_linked_flow_id` on the cart line. It does not decide which funnel an order belongs to: the checkout module does, from the checkout the shopper used.
+
+Otherwise ownership stops at the redirect URL — cart configuration, step resolution, and the `cartflows_skip_configure_cart` consumer all live outside this module.
 
 ## Why it is this way
 

@@ -155,6 +155,20 @@ class Importer extends AjaxBase {
 			'redirect_url' => admin_url( 'admin.php?page=' . CARTFLOWS_SLUG ),
 		);
 
+		// A store-checkout import rewrites global settings, so it needs that capability.
+		$has_store_checkout = false;
+		if ( is_array( $flow_data ) ) {
+			foreach ( $flow_data as $single_flow ) {
+				if ( isset( $single_flow['flow_type'] ) && 'store-checkout' === $single_flow['flow_type'] ) {
+					$has_store_checkout = true;
+					break;
+				}
+			}
+		}
+		if ( $has_store_checkout && ! current_user_can( 'cartflows_manage_settings' ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
+		}
+
 		// Check if this is a Store Checkout flow and if one already exists.
 		if ( 'yes' === $check_store_checkout && 'yes' !== $force_import ) {
 			$existing_store_checkout = \Cartflows_Helper::get_global_setting( '_cartflows_store_checkout' );
@@ -180,7 +194,26 @@ class Importer extends AjaxBase {
 			// Set the flag as false once the template import is complete.
 			\CartFlows_Batch_Process::set_is_wcf_template_import( false );
 
-			$response_data['message']      = 'Funnel Imported successfully';
+			$stripped_keys = ( is_array( $imported_flow ) && ! empty( $imported_flow['stripped_script_keys'] ) )
+				? $imported_flow['stripped_script_keys']
+				: array();
+
+			if ( ! empty( $stripped_keys ) ) {
+				$response_data['message'] = sprintf(
+					/* translators: %d: number of script or page-builder items skipped during import. */
+					_n(
+						'Funnel imported. %d script or page-builder item was skipped because your account cannot author unfiltered HTML.',
+						'Funnel imported. %d script or page-builder items were skipped because your account cannot author unfiltered HTML.',
+						count( $stripped_keys ),
+						'cartflows'
+					),
+					count( $stripped_keys )
+				);
+				$response_data['stripped_script_keys'] = $stripped_keys;
+			} else {
+				$response_data['message'] = __( 'Funnel Imported successfully', 'cartflows' );
+			}
+
 			$response_data['redirect_url'] = admin_url( 'admin.php?page=' . CARTFLOWS_SLUG . '&path=flows' );
 
 		}
@@ -220,6 +253,12 @@ class Importer extends AjaxBase {
 
 		if ( ! $flow_id ) {
 			$response_data = array( 'message' => __( 'Invalid flow ID.', 'cartflows' ) );
+			wp_send_json_error( $response_data );
+		}
+
+		// Only let the user export a funnel they can edit, never an arbitrary post (IDOR).
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 			wp_send_json_error( $response_data );
 		}
 
@@ -426,6 +465,10 @@ class Importer extends AjaxBase {
 		// Insert the new step at the clicked edge position when invoked from a canvas connector.
 		$this->handle_edge_insertion_reorder( $flow_id, $new_step_id );
 		$this->update_offer_step_source_redirects( $flow_id, $new_step_id );
+		$this->update_offer_targets_moved_by_insert( $flow_id, $new_step_id );
+		$this->update_checkout_rule_targets( $flow_id, $new_step_id );
+		$this->update_new_offer_step_redirects( $flow_id, $new_step_id );
+		$this->update_user_selected_offer_redirects( $flow_id, $new_step_id, $step_type );
 
 		/**
 		 * Redirect to the new flow edit screen
@@ -1257,6 +1300,12 @@ class Importer extends AjaxBase {
 		// Handle offer edge source update - update source offer step's redirect to point to new step.
 		$this->update_offer_step_source_redirects( $flow_id, $new_step_id );
 
+		// Keep other offers' empty Accept/Reject lines on the steps they led to before the reorder.
+		$this->update_offer_targets_moved_by_insert( $flow_id, $new_step_id );
+
+		// Handle Dynamic Offers edge update - point the checkout's split line at the new step.
+		$this->update_checkout_rule_targets( $flow_id, $new_step_id );
+
 		wcf()->logger->import_log( 'Remote Step ' . $step_id . ' for local flow "' . get_the_title( $new_step_id ) . '" [' . $new_step_id . ']' );
 
 		// Get single step Rest API response.
@@ -1307,6 +1356,9 @@ class Importer extends AjaxBase {
 
 		// Import Post Meta.
 		$this->import_post_meta( $new_step_id, $response );
+
+		// Send a new offer step on to the clicked line's old target (after the template meta import).
+		$this->update_new_offer_step_redirects( $flow_id, $new_step_id );
 
 		// Handle user-selected offer redirect settings for upsell/downsell steps.
 		$this->update_user_selected_offer_redirects( $flow_id, $new_step_id, $step_type );
@@ -1780,6 +1832,11 @@ class Importer extends AjaxBase {
 			return;
 		}
 
+		// The canvas draws A/B-tested offers per variation, but wcf-steps lists only control steps.
+		$step_map            = $this->get_flow_step_map( $flow_steps );
+		$edge_source_step_id = $this->get_flow_control_step_id( $step_map, $edge_source_step_id );
+		$edge_target_step_id = $this->get_flow_control_step_id( $step_map, $edge_target_step_id );
+
 		// Find indices of source and target steps.
 		$source_index   = -1; // -1 for START node means insert at position 0.
 		$target_index   = -1;
@@ -1948,6 +2005,389 @@ class Importer extends AjaxBase {
 		if ( $flow_steps_updated ) {
 			update_post_meta( (int) $flow_id, 'wcf-steps', $updated_flow_steps );
 		}
+	}
+
+	/**
+	 * Keep other offers' empty Accept and Reject lines where they led before a step was added on a line.
+	 * Runs after handle_edge_insertion_reorder(); only empty targets the reorder moved are saved.
+	 *
+	 * @since x.x.x
+	 * @param int $flow_id     The flow ID.
+	 * @param int $new_step_id The newly created step ID.
+	 * @return void
+	 */
+	private function update_offer_targets_moved_by_insert( $flow_id, $new_step_id ) {
+
+		// Per-call IDOR guard — re-verify the current user can edit this flow.
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			return;
+		}
+
+		$edge_target_step_id = isset( $_POST['edge_target_step_id'] ) ? absint( $_POST['edge_target_step_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$new_step_id         = absint( $new_step_id );
+
+		if ( ! $edge_target_step_id || ! $new_step_id || ! $this->is_step_in_flow( $new_step_id, $flow_id ) ) {
+			return;
+		}
+
+		$step_map = $this->get_flow_step_map( get_post_meta( (int) $flow_id, 'wcf-steps', true ) );
+
+		if ( ! isset( $step_map[ $new_step_id ] ) ) {
+			return;
+		}
+
+		foreach ( array_keys( $step_map ) as $offer_step_id ) {
+
+			$step_type = get_post_meta( $offer_step_id, 'wcf-step-type', true );
+
+			if ( $offer_step_id === $new_step_id || ! in_array( $step_type, array( 'upsell', 'downsell' ), true ) ) {
+				continue;
+			}
+
+			foreach ( array(
+				'a' => 'wcf-yes-next-step',
+				'b' => 'wcf-no-next-step',
+			) as $handle => $meta_key ) {
+
+				$is_upsell_accept = 'upsell' === $step_type && 'a' === $handle;
+				$target_before    = $this->get_offer_default_target( $step_map, $offer_step_id, $is_upsell_accept, $new_step_id );
+
+				if ( ! $target_before || $this->get_offer_default_target( $step_map, $offer_step_id, $is_upsell_accept ) === $target_before ) {
+					continue;
+				}
+
+				// A/B variations resolve empty targets from the control step's place in the flow.
+				foreach ( $this->get_flow_step_variation_ids( $step_map, $offer_step_id ) as $step_id ) {
+					if ( empty( get_post_meta( $step_id, $meta_key, true ) ) ) {
+						update_post_meta( $step_id, $meta_key, $target_before );
+						$this->sync_offer_redirects_in_flow_steps( $flow_id, $step_id, $handle, $target_before );
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * Point a checkout's Dynamic Offers rules at a step added on one of its split lines.
+	 * Runs after handle_edge_insertion_reorder(); empty rules that led elsewhere are pinned to that step.
+	 *
+	 * @since x.x.x
+	 * @param int $flow_id     The flow ID.
+	 * @param int $new_step_id The newly created step ID.
+	 * @return void
+	 */
+	private function update_checkout_rule_targets( $flow_id, $new_step_id ) {
+
+		// Per-call IDOR guard — re-verify the current user can edit this flow.
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			return;
+		}
+
+		$edge_source_step_id = isset( $_POST['edge_source_step_id'] ) ? absint( $_POST['edge_source_step_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$edge_target_step_id = isset( $_POST['edge_target_step_id'] ) ? absint( $_POST['edge_target_step_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$new_step_id         = absint( $new_step_id );
+
+		if ( ! $edge_source_step_id || ! $edge_target_step_id || ! $new_step_id ) {
+			return;
+		}
+
+		// IDOR guard — the checkout, the old target and the new step must belong to this flow.
+		if ( ! $this->is_step_in_flow( $edge_source_step_id, $flow_id )
+			|| ! $this->is_step_in_flow( $edge_target_step_id, $flow_id )
+			|| ! $this->is_step_in_flow( $new_step_id, $flow_id )
+		) {
+			return;
+		}
+
+		if ( 'checkout' !== get_post_meta( $edge_source_step_id, 'wcf-step-type', true ) ) {
+			return;
+		}
+
+		$step_map = $this->get_flow_step_map( get_post_meta( (int) $flow_id, 'wcf-steps', true ) );
+
+		if ( empty( $step_map ) ) {
+			return;
+		}
+
+		// The canvas draws A/B-tested offers per variation; rules and wcf-steps store control step IDs.
+		$checkout_step_id = $this->get_flow_control_step_id( $step_map, $edge_source_step_id );
+		$old_target_id    = $this->get_flow_control_step_id( $step_map, $edge_target_step_id );
+
+		// Where an empty rule led before the insert, and where it leads now.
+		$next_before = $this->get_flow_next_step_id( $step_map, $checkout_step_id, $new_step_id );
+		$next_after  = $this->get_flow_next_step_id( $step_map, $checkout_step_id );
+
+		foreach ( $this->get_flow_step_variation_ids( $step_map, $checkout_step_id ) as $checkout_id ) {
+
+			if ( 'yes' !== get_post_meta( $checkout_id, 'wcf-checkout-rules-option', true ) ) {
+				continue;
+			}
+
+			// Default step.
+			$default_step = get_post_meta( $checkout_id, 'wcf-checkout-rules-default-step', true );
+			$default_step = is_scalar( $default_step ) ? absint( $default_step ) : 0;
+			$new_default  = $this->get_inserted_rule_target( $default_step, $old_target_id, $new_step_id, $next_before, $next_after );
+
+			if ( null !== $new_default ) {
+				update_post_meta( $checkout_id, 'wcf-checkout-rules-default-step', (string) $new_default );
+			}
+
+			// Condition groups.
+			$rules = get_post_meta( $checkout_id, 'wcf-checkout-rules', true );
+
+			if ( ! is_array( $rules ) ) {
+				continue;
+			}
+
+			$rules_updated = false;
+
+			foreach ( $rules as $index => $group ) {
+				if ( ! is_array( $group ) ) {
+					continue;
+				}
+
+				$group_step_id = isset( $group['step_id'] ) && is_scalar( $group['step_id'] ) ? absint( $group['step_id'] ) : 0;
+				$new_group_id  = $this->get_inserted_rule_target( $group_step_id, $old_target_id, $new_step_id, $next_before, $next_after );
+
+				if ( null !== $new_group_id ) {
+					$rules[ $index ]['step_id'] = (string) $new_group_id;
+					$rules_updated              = true;
+				}
+			}
+
+			if ( $rules_updated ) {
+				update_post_meta( $checkout_id, 'wcf-checkout-rules', $rules );
+			}
+		}
+	}
+
+	/**
+	 * Work out a Dynamic Offers rule's target after a step is inserted on a split line.
+	 *
+	 * @since x.x.x
+	 * @param int      $current       The rule's saved step ID (0 = empty, follows the next step).
+	 * @param int      $old_target_id The step the clicked split line led to.
+	 * @param int      $new_step_id   The newly inserted step ID.
+	 * @param int|null $next_before   The checkout's next step before the insert.
+	 * @param int|null $next_after    The checkout's next step after the insert.
+	 * @return int|null The step ID to save, or null to leave the rule unchanged.
+	 */
+	private function get_inserted_rule_target( $current, $old_target_id, $new_step_id, $next_before, $next_after ) {
+
+		// A rule set to a step: only the clicked line's target moves to the new step.
+		if ( $current ) {
+			return $current === $old_target_id ? $new_step_id : null;
+		}
+
+		// An empty rule: where it led before, with the clicked line now going to the new step.
+		$intended = $next_before === $old_target_id ? $new_step_id : $next_before;
+
+		// Leave it empty while the next step still resolves there.
+		if ( ! $intended || $intended === $next_after ) {
+			return null;
+		}
+
+		return $intended;
+	}
+
+	/**
+	 * Send a step added on a canvas line on to that line's old target through Accept and Reject.
+	 * Fills only empty targets that would resolve elsewhere; runs before user-selected redirects.
+	 *
+	 * @since x.x.x
+	 * @param int $flow_id     The flow ID.
+	 * @param int $new_step_id The newly created step ID.
+	 * @return void
+	 */
+	private function update_new_offer_step_redirects( $flow_id, $new_step_id ) {
+
+		// Per-call IDOR guard — re-verify the current user can edit this flow.
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			return;
+		}
+
+		$edge_target_step_id = isset( $_POST['edge_target_step_id'] ) ? absint( $_POST['edge_target_step_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$new_step_id         = absint( $new_step_id );
+
+		if ( ! $edge_target_step_id || ! $new_step_id || $edge_target_step_id === $new_step_id ) {
+			return;
+		}
+
+		// IDOR guard — the old target and the new step must belong to this flow.
+		if ( ! $this->is_step_in_flow( $edge_target_step_id, $flow_id ) || ! $this->is_step_in_flow( $new_step_id, $flow_id ) ) {
+			return;
+		}
+
+		$step_type = get_post_meta( $new_step_id, 'wcf-step-type', true );
+
+		if ( ! in_array( $step_type, array( 'upsell', 'downsell' ), true ) ) {
+			return;
+		}
+
+		$step_map = $this->get_flow_step_map( get_post_meta( (int) $flow_id, 'wcf-steps', true ) );
+
+		if ( ! isset( $step_map[ $new_step_id ] ) ) {
+			return;
+		}
+
+		$old_target_id = $this->get_flow_control_step_id( $step_map, $edge_target_step_id );
+
+		foreach ( array(
+			'a' => 'wcf-yes-next-step',
+			'b' => 'wcf-no-next-step',
+		) as $handle => $meta_key ) {
+
+			// Keep a target in this flow; replace a template's step ID from another site.
+			$current = get_post_meta( $new_step_id, $meta_key, true );
+			if ( is_scalar( $current ) && absint( $current ) && $this->is_step_in_flow( absint( $current ), $flow_id ) ) {
+				continue;
+			}
+
+			$is_upsell_accept = 'upsell' === $step_type && 'a' === $handle;
+
+			if ( empty( $current ) && $this->get_offer_default_target( $step_map, $new_step_id, $is_upsell_accept ) === $old_target_id ) {
+				continue;
+			}
+
+			update_post_meta( $new_step_id, $meta_key, $old_target_id );
+			$this->sync_offer_redirects_in_flow_steps( $flow_id, $new_step_id, $handle, $old_target_id );
+		}
+	}
+
+	/**
+	 * Get where an offer's empty Accept or Reject leads, as CartFlows Pro resolves it.
+	 * An empty upsell Accept skips downsells; every other empty target takes the next enabled step.
+	 *
+	 * @since x.x.x
+	 * @param array<int, int[]> $step_map         The flow's step map from get_flow_step_map().
+	 * @param int               $offer_step_id    The offer step ID.
+	 * @param bool              $is_upsell_accept Whether this is an upsell's Accept target.
+	 * @param int               $skip_id          Optional step ID to ignore (e.g. one just inserted).
+	 * @return int|null The step ID it leads to, or null when there is none.
+	 */
+	private function get_offer_default_target( $step_map, $offer_step_id, $is_upsell_accept, $skip_id = 0 ) {
+
+		if ( ! $is_upsell_accept ) {
+			return $this->get_flow_next_step_id( $step_map, $offer_step_id, $skip_id );
+		}
+
+		$found = false;
+
+		foreach ( array_keys( $step_map ) as $id ) {
+			if ( ! $found ) {
+				$found = ( $id === $offer_step_id );
+				continue;
+			}
+
+			if ( $id !== $skip_id && 'downsell' !== get_post_meta( $id, 'wcf-step-type', true ) ) {
+				return $id;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Read the flow's step order as control step ID => its A/B test variation IDs.
+	 *
+	 * @since x.x.x
+	 * @param mixed $flow_steps The flow's wcf-steps meta.
+	 * @return array<int, int[]> Control step IDs in flow order, each with its variation IDs.
+	 */
+	private function get_flow_step_map( $flow_steps ) {
+
+		$step_map = array();
+
+		if ( ! is_array( $flow_steps ) ) {
+			return $step_map;
+		}
+
+		foreach ( $flow_steps as $step_data ) {
+			if ( ! is_array( $step_data ) || ! isset( $step_data['id'] ) || ! is_scalar( $step_data['id'] ) || ! absint( $step_data['id'] ) ) {
+				continue;
+			}
+
+			$step_id              = absint( $step_data['id'] );
+			$step_map[ $step_id ] = array();
+
+			if ( empty( $step_data['ab-test-variations'] ) || ! is_array( $step_data['ab-test-variations'] ) ) {
+				continue;
+			}
+
+			foreach ( $step_data['ab-test-variations'] as $variation ) {
+				if ( is_array( $variation ) && isset( $variation['id'] ) && is_scalar( $variation['id'] ) && absint( $variation['id'] ) ) {
+					$step_map[ $step_id ][] = absint( $variation['id'] );
+				}
+			}
+		}
+
+		return $step_map;
+	}
+
+	/**
+	 * Get the control step ID for a step ID that may be an A/B test variation.
+	 *
+	 * @since x.x.x
+	 * @param array<int, int[]> $step_map The flow's step map from get_flow_step_map().
+	 * @param int               $step_id  A control or variation step ID.
+	 * @return int The control step ID, or the given ID when it is not a variation.
+	 */
+	private function get_flow_control_step_id( $step_map, $step_id ) {
+
+		if ( isset( $step_map[ $step_id ] ) ) {
+			return $step_id;
+		}
+
+		foreach ( $step_map as $control_id => $variation_ids ) {
+			if ( in_array( $step_id, $variation_ids, true ) ) {
+				return $control_id;
+			}
+		}
+
+		return $step_id;
+	}
+
+	/**
+	 * Get a control step's ID plus its A/B test variation IDs.
+	 *
+	 * @since x.x.x
+	 * @param array<int, int[]> $step_map        The flow's step map from get_flow_step_map().
+	 * @param int               $control_step_id The control step ID.
+	 * @return int[] The control step ID first, then any variation IDs.
+	 */
+	private function get_flow_step_variation_ids( $step_map, $control_step_id ) {
+
+		$variation_ids = isset( $step_map[ $control_step_id ] ) ? $step_map[ $control_step_id ] : array();
+
+		return array_values( array_unique( array_merge( array( $control_step_id ), $variation_ids ) ) );
+	}
+
+	/**
+	 * Get the next enabled step after a step in the flow order.
+	 * Matches how an empty Dynamic Offers rule or offer Reject resolves its next step.
+	 *
+	 * @since x.x.x
+	 * @param array<int, int[]> $step_map The flow's step map from get_flow_step_map().
+	 * @param int               $step_id  The step to look after.
+	 * @param int               $skip_id  Optional step ID to ignore (e.g. one just inserted).
+	 * @return int|null The next step ID, or null when there is none.
+	 */
+	private function get_flow_next_step_id( $step_map, $step_id, $skip_id = 0 ) {
+
+		$found = false;
+
+		foreach ( array_keys( $step_map ) as $id ) {
+			if ( ! $found ) {
+				$found = ( $id === $step_id );
+				continue;
+			}
+
+			if ( $id !== $skip_id && ! \Cartflows_Utils::get_instance()->is_step_disabled( $id ) ) {
+				return $id;
+			}
+		}
+
+		return null;
 	}
 
 	/**

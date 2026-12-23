@@ -51,6 +51,9 @@ class Cartflows_Checkout_Markup {
 
 		add_action( 'woocommerce_checkout_update_order_meta', array( $this, 'save_checkout_fields' ), 10, 2 );
 
+		// Keep a file field's posted value only when it is the URL of a stored checkout upload.
+		add_filter( 'woocommerce_checkout_posted_data', array( $this, 'keep_only_stored_upload_urls' ) );
+
 		/* Add order meta for payment gateways that use store api for checkout */
 		add_action( 'woocommerce_store_api_checkout_update_order_meta', array( $this, 'add_order_meta_for_store_api_checkout' ) );
 
@@ -81,6 +84,14 @@ class Cartflows_Checkout_Markup {
 		add_filter( 'woocommerce_cart_item_name', array( $this, 'modify_order_review_item_summary' ), 10, 3 );
 
 		add_action( 'woocommerce_before_calculate_totals', array( $this, 'custom_price_to_cart_item' ), 9999 );
+
+		// Reject a checkout whose cart no longer matches the step's configured products,
+		// so a cart tampered out of band cannot complete at a manipulated price.
+		add_action( 'woocommerce_after_checkout_validation', array( $this, 'validate_checkout_products_integrity' ), 10, 2 );
+
+		// POST /wc/store/v1/checkout never fires the classic validation hook above, so run the
+		// same integrity check on the Store API's own cart-error hook, which blocks checkout.
+		add_action( 'woocommerce_store_api_cart_errors', array( $this, 'validate_store_api_checkout_integrity' ), 10, 1 );
 
 		add_action( 'init', array( $this, 'update_woo_actions_ajax' ), 10 );
 
@@ -697,6 +708,10 @@ class Cartflows_Checkout_Markup {
 
 				if ( _is_wcf_checkout_type() ) {
 					$checkout_id = $post->ID;
+				}
+
+				if ( $checkout_id && ( \Cartflows_Utils::get_instance()->is_step_disabled( $checkout_id ) || post_password_required( $checkout_id ) ) ) {
+					return;
 				}
 
 				$store_checkout = \Cartflows_Helper::get_global_setting( '_cartflows_store_checkout' );
@@ -1702,28 +1717,24 @@ class Cartflows_Checkout_Markup {
 	 * @return void
 	 */
 	public function save_checkout_fields( $order_id, $posted ) {
-		//phpcs:disable WordPress.Security.NonceVerification
 		$checkout_id = '';
 		$flow_id     = '';
-		if ( isset( $_POST['_wcf_checkout_id'] ) ) {
-			$checkout_id = intval( $_POST['_wcf_checkout_id'] );
-			$flow_id     = isset( $_POST['_wcf_flow_id'] ) ? intval( $_POST['_wcf_flow_id'] ) : 0;
 
-		} elseif ( isset( $_GET['wcf_checkout_id'] ) ) {
-			$checkout_id = intval( $_GET['wcf_checkout_id'] );
-			$flow_id     = wcf()->utils->get_flow_id_from_step_id( $checkout_id );
-		} elseif ( isset( $posted['_wcf_checkout_id'] ) ) {
-			$checkout_id = intval( $posted['_wcf_checkout_id'] );
-			$flow_id     = isset( $posted['_wcf_flow_id'] ) ? intval( $posted['_wcf_flow_id'] ) : wcf()->utils->get_flow_id_from_step_id( $checkout_id );
+		// The posted step counts only when the cart vouches for it; a forged one falls through.
+		$meta_data = $this->get_vouched_posted_checkout_id_and_flow_id( $posted );
+
+		if ( null === $meta_data ) {
+			$meta_data = $this->get_cartflows_checkout_id_and_flow_id_from_cart();
 		}
 
-		if ( empty( $checkout_id ) && empty( $flow_id ) ) {
-			$meta_data = $this->get_cartflows_checkout_id_and_flow_id_from_cart();
+		// An opt-in order has its own funnel, set by Cartflows_Optin_Markup::save_optin_fields().
+		if ( null === $meta_data && ! _is_wcf_doing_optin_ajax() ) {
+			$meta_data = $this->get_store_checkout_id_and_flow_id();
+		}
 
-			if ( ! empty( $meta_data ) && is_array( $meta_data ) ) {
-				$checkout_id = $meta_data['checkout_id'];
-				$flow_id     = $meta_data['flow_id'];
-			}
+		if ( null !== $meta_data ) {
+			$checkout_id = $meta_data['checkout_id'];
+			$flow_id     = $meta_data['flow_id'];
 		}
 
 		$order = wc_get_order( $order_id );
@@ -1737,7 +1748,6 @@ class Cartflows_Checkout_Markup {
 		if ( $checkout_id ) {
 			$this->save_file_field_meta( (int) $checkout_id, $order );
 		}
-		//phpcs:enable WordPress.Security.NonceVerification
 	}
 
 	/**
@@ -1749,12 +1759,71 @@ class Cartflows_Checkout_Markup {
 	 */
 	private function save_file_field_meta( $checkout_id, $order ) {
 
-		$field_groups = array(
-			'wcf_field_order_billing',
-			'wcf_field_order_shipping',
-		);
+		foreach ( $this->get_file_field_keys( $checkout_id ) as $field_key ) {
 
-		foreach ( $field_groups as $meta_key ) {
+			// A field posted as an array cannot hold a URL.
+			if ( empty( $_POST[ $field_key ] ) || ! is_string( $_POST[ $field_key ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+				continue;
+			}
+
+			$file_url = esc_url_raw( wp_unslash( $_POST[ $field_key ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+			// Keep only URLs of files the checkout upload stored, not any URL the shopper posts.
+			if ( ! empty( $file_url ) && Cartflows_Checkout_Ajax::get_instance()->is_checkout_upload_url( $file_url ) ) {
+				$order->update_meta_data( $field_key, $file_url );
+			}
+		}
+
+		$order->save();
+	}
+
+	/**
+	 * Empty the checkout step's posted file fields unless they hold URLs of files the checkout upload stored.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param mixed $data Checkout data WooCommerce read from the request.
+	 * @return mixed
+	 */
+	public function keep_only_stored_upload_urls( $data ) {
+
+		if ( ! is_array( $data ) ) {
+			return $data;
+		}
+
+		// The step WooCommerce's checkout fields were built from, so every file field it saves is checked here.
+		$checkout_id = Cartflows_Checkout_Fields::get_instance()->get_conditional_checkout_id();
+
+		if ( ! $checkout_id ) {
+			return $data;
+		}
+
+		// WooCommerce saves every billing_ and shipping_ field to the order as _<key> and to the customer, so this runs before either save.
+		foreach ( $this->get_file_field_keys( (int) $checkout_id ) as $field_key ) {
+			if ( ! isset( $data[ $field_key ] ) ) {
+				continue;
+			}
+
+			$value              = $data[ $field_key ];
+			$data[ $field_key ] = is_string( $value ) && '' !== $value && Cartflows_Checkout_Ajax::get_instance()->is_checkout_upload_url( $value ) ? $value : '';
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Keys of the file fields set up on a checkout step.
+	 *
+	 * @since x.x.x
+	 *
+	 * @param int $checkout_id The checkout step ID.
+	 * @return string[]
+	 */
+	private function get_file_field_keys( $checkout_id ) {
+
+		$keys = array();
+
+		foreach ( array( 'wcf_field_order_billing', 'wcf_field_order_shipping' ) as $meta_key ) {
 			$saved_fields = get_post_meta( $checkout_id, $meta_key, true );
 
 			if ( ! is_array( $saved_fields ) ) {
@@ -1762,23 +1831,13 @@ class Cartflows_Checkout_Markup {
 			}
 
 			foreach ( $saved_fields as $field_key => $field_data ) {
-				if ( ! isset( $field_data['type'] ) || 'file' !== $field_data['type'] ) {
-					continue;
-				}
-
-				// phpcs:ignore WordPress.Security.NonceVerification.Missing
-				if ( ! empty( $_POST[ $field_key ] ) ) {
-					
-					$file_url = esc_url_raw( wp_unslash( $_POST[ $field_key ] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
-
-					if ( ! empty( $file_url ) ) {
-						$order->update_meta_data( $field_key, $file_url );
-					}
+				if ( is_array( $field_data ) && isset( $field_data['type'] ) && 'file' === $field_data['type'] ) {
+					$keys[] = (string) $field_key;
 				}
 			}
 		}
 
-		$order->save();
+		return $keys;
 	}
 
 	/**
@@ -1811,12 +1870,108 @@ class Cartflows_Checkout_Markup {
 	}
 
 	/**
+	 * Get the posted checkout step and its funnel, if this cart could have come from that step.
+	 * The posted ID is shopper input, so it is ignored unless the Store Checkout or the cart vouches for it.
+	 *
+	 * @param array<string, mixed> $posted Posted checkout data.
+	 * @since x.x.x
+	 * @return array{checkout_id: string, flow_id: string}|null
+	 */
+	private function get_vouched_posted_checkout_id_and_flow_id( $posted ) {
+
+		$utils       = Cartflows_Utils::get_instance();
+		$checkout_id = $utils->get_checkout_id_from_post_data();
+
+		if ( ! $checkout_id && isset( $posted['_wcf_checkout_id'] ) ) {
+			$checkout_id = $posted['_wcf_checkout_id'];
+		}
+
+		$checkout_id = is_scalar( $checkout_id ) ? absint( $checkout_id ) : 0;
+
+		if ( ! $this->is_open_checkout_step( $checkout_id ) ) {
+			return null;
+		}
+
+		$flow_id = absint( $utils->get_flow_id_from_step_id( $checkout_id ) );
+
+		if ( ! $flow_id ) {
+			return null;
+		}
+
+		$store_checkout = $this->get_store_checkout_id_and_flow_id();
+		$is_vouched     = null !== $store_checkout && absint( $store_checkout['flow_id'] ) === $flow_id;
+
+		if ( ! $is_vouched && ! $this->cart_vouches_for_checkout_step( $checkout_id, $flow_id ) ) {
+			return null;
+		}
+
+		return array(
+			'checkout_id' => (string) $checkout_id,
+			'flow_id'     => (string) $flow_id,
+		);
+	}
+
+	/**
+	 * Whether a cart line could have been bought through the given checkout step.
+	 *
+	 * @param int $checkout_id Checkout (step) post ID.
+	 * @param int $flow_id     Funnel the step belongs to.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private function cart_vouches_for_checkout_step( $checkout_id, $flow_id ) {
+
+		if ( ! WC()->cart instanceof WC_Cart ) {
+			return false;
+		}
+
+		$products    = Cartflows_Utils::get_instance()->get_selected_checkout_products( $checkout_id );
+		$product_ids = is_array( $products ) ? array_map( 'absint', array_filter( array_column( $products, 'product' ), 'is_scalar' ) ) : array();
+		$order_bumps = Cartflows_Default_Meta::get_instance()->get_checkout_meta_value( $checkout_id, 'wcf-order-bumps' );
+		$bump_ids    = is_array( $order_bumps ) ? array_map( 'strval', array_filter( array_column( $order_bumps, 'id' ), 'is_scalar' ) ) : array();
+
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+
+			// The funnel's own product, or one added through its URL, Buy Now popup or landing button.
+			$line_flow_id   = isset( $cart_item['wcf_product_data']['wcf_flow_id'] ) ? absint( $cart_item['wcf_product_data']['wcf_flow_id'] ) : 0;
+			$linked_flow_id = isset( $cart_item['wcf_linked_flow_id'] ) ? absint( $cart_item['wcf_linked_flow_id'] ) : 0;
+
+			if ( $flow_id === $line_flow_id || $flow_id === $linked_flow_id ) {
+				return true;
+			}
+
+			// One of the step's order bumps, which can be the only line left when it replaces the main product.
+			if ( ! empty( $cart_item['cartflows_bump'] ) && isset( $cart_item['ob_id'] ) && is_scalar( $cart_item['ob_id'] ) && in_array( (string) $cart_item['ob_id'], $bump_ids, true ) ) {
+				return true;
+			}
+
+			// One of the step's configured products, re-added without its CartFlows data.
+			if ( array_intersect( array_filter( array( absint( $cart_item['product_id'] ), absint( $cart_item['variation_id'] ) ) ), $product_ids ) ) {
+				return true;
+			}
+
+			if ( Cartflows_Wd_Flow_Product_Actions::get_instance()->is_redirected_to_flow( absint( $cart_item['product_id'] ), $flow_id ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Retrieve the checkout ID and flow ID of the configured Store Checkout.
 	 * Returns null when no Store Checkout is set or it has no checkout step.
 	 *
 	 * @return array{checkout_id: string, flow_id: string}|null
 	 */
 	private function get_store_checkout_id_and_flow_id() {
+		// Switching Store Checkout off keeps its saved funnel ID, so check that it is on.
+		$common = Cartflows_Helper::get_common_settings();
+
+		if ( empty( $common['global_checkout'] ) || 'enable' !== $common['override_global_checkout'] ) {
+			return null;
+		}
+
 		$store_checkout = Cartflows_Helper::get_global_setting( '_cartflows_store_checkout' );
 		$flow_id        = is_scalar( $store_checkout ) ? intval( $store_checkout ) : 0;
 
@@ -1908,7 +2063,10 @@ class Cartflows_Checkout_Markup {
 		$checkout_id = absint( $checkout_id );
 		$flow_id     = absint( $flow_id );
 
-		if ( CARTFLOWS_FLOW_POST_TYPE === get_post_type( $flow_id ) ) {
+		// A forged step and flow pair must not set _wcf_flow_id, which the offer guards trust.
+		$step_flow_id = absint( wcf()->utils->get_flow_id_from_step_id( $checkout_id ) );
+
+		if ( CARTFLOWS_FLOW_POST_TYPE === get_post_type( $flow_id ) && $step_flow_id === $flow_id ) {
 			$order->update_meta_data( '_wcf_flow_id', (string) $flow_id );
 		}
 
@@ -2160,11 +2318,585 @@ class Cartflows_Checkout_Markup {
 
 				if ( isset( $value['custom_price'] ) ) {
 
+					if ( ! empty( $value['wcf_product_data']['wcf_checkout_id'] ) ) {
+						$step_id = absint( $value['wcf_product_data']['wcf_checkout_id'] );
+						if ( \Cartflows_Utils::get_instance()->is_step_disabled( $step_id ) || post_password_required( $step_id ) ) {
+							continue;
+						}
+					}
+
 					$custom_price = floatval( $value['custom_price'] );
 					$value['data']->set_price( $custom_price );
 				}
 			}
 		}
+	}
+
+	/**
+	 * Re-validate the cart against the checkout step's configured products at submission.
+	 *
+	 * The CartFlows checkout applies each configured product's discount as a per-line
+	 * custom price. Those prices are only legitimate for the exact product/quantity set
+	 * the merchant configured. The cart can be mutated out of band before submission -
+	 * through the cart-editing AJAX endpoint or the WooCommerce Store API - to drop a
+	 * required full-price product, or to inflate the quantity of a discounted one, and
+	 * then check out for a fraction of the real price. This hook fires on every checkout
+	 * submission regardless of how the cart was changed, so it is the single place that
+	 * can reject such a cart. A missing required product is only treated as tampering when
+	 * the step does not allow cart editing; an over-configured discounted quantity (or a
+	 * custom price on a product the step never configured) is always tampering.
+	 *
+	 * @param array<string, mixed> $data   Posted checkout data (unused).
+	 * @param WP_Error             $errors Validation errors, added to on mismatch.
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function validate_checkout_products_integrity( $data, $errors ) {
+
+		$meta = $this->get_cartflows_checkout_id_and_flow_id_from_cart();
+
+		if ( null === $meta ) {
+			// Not a CartFlows checkout cart - leave regular WooCommerce checkouts alone.
+			return;
+		}
+
+		$checkout_id = absint( $meta['checkout_id'] );
+
+		if ( ! $checkout_id ) {
+			return;
+		}
+
+		if ( $this->cart_has_checkout_product_tampering( $checkout_id ) && $errors instanceof WP_Error ) {
+			$errors->add(
+				'wcf_checkout_products_mismatch',
+				__( 'Your cart has changed and can no longer be processed at these prices. Please reload the checkout and try again.', 'cartflows' )
+			);
+		}
+	}
+
+	/**
+	 * Run the same cart/price-integrity check on the WooCommerce Store API checkout path.
+	 *
+	 * The woocommerce_after_checkout_validation hook never fires for POST /wc/store/v1/checkout,
+	 * so a cart mutated through the Store API (remove-item / update-item) and submitted through the
+	 * Blocks or express checkout would skip the classic guard entirely. Adding an error on the
+	 * Store API cart-error hook blocks that checkout the same way.
+	 *
+	 * @param WP_Error $errors Store API cart errors, added to on mismatch.
+	 * @since x.x.x
+	 * @return void
+	 */
+	public function validate_store_api_checkout_integrity( $errors ) {
+
+		if ( ! $errors instanceof WP_Error ) {
+			return;
+		}
+
+		$meta = $this->get_cartflows_checkout_id_and_flow_id_from_cart();
+
+		if ( null === $meta ) {
+			return;
+		}
+
+		$checkout_id = absint( $meta['checkout_id'] );
+
+		if ( ! $checkout_id ) {
+			return;
+		}
+
+		if ( $this->cart_has_checkout_product_tampering( $checkout_id ) ) {
+			$errors->add(
+				'wcf_checkout_products_mismatch',
+				__( 'Your cart has changed and can no longer be processed at these prices. Please reload the checkout and try again.', 'cartflows' )
+			);
+		}
+	}
+
+	/**
+	 * Decide whether the current cart has been tampered against a checkout step's configuration.
+	 *
+	 * Shared by the classic (woocommerce_after_checkout_validation) and Store API
+	 * (woocommerce_store_api_cart_errors) guards so both paths enforce the same rules. The
+	 * CartFlows checkout applies each configured product's discount as a per-line custom price
+	 * that is only legitimate for the exact product/quantity set the merchant configured; this
+	 * reports a cart where a required product was dropped or a discounted quantity inflated.
+	 *
+	 * Each cart line is held to the configured row it was added for, matched by the row's
+	 * unique_id, so two rows of the same product (say one discounted and one at full price) are
+	 * checked separately. Lines that match no row are compared per product, as before.
+	 * The step must be a published checkout step, a product that cannot be put in the cart right
+	 * now is not required, and a product taken out by the step's own ticked "Replace main
+	 * product" order bump is not required while that bump is in the cart. A custom-priced line
+	 * tagged with another step is always tampering, since its discount was never configured for
+	 * this step.
+	 *
+	 * @param int $checkout_id Checkout (step) post ID resolved from the cart.
+	 * @since x.x.x
+	 * @return bool True when the cart no longer matches the configured products.
+	 */
+	private function cart_has_checkout_product_tampering( $checkout_id ) {
+
+		$checkout_id = absint( $checkout_id );
+
+		// The cart names its step through the lines' tags, and Pro re-adds lines for the step named
+		// in the request. Only a step a shopper can open vouches for its discounts: with a draft or
+		// deleted step, or a post that is not a checkout step, any discounted line is tampering.
+		if ( ! $this->is_open_checkout_step( $checkout_id ) ) {
+
+			foreach ( WC()->cart->get_cart() as $cart_item ) {
+
+				if ( isset( $cart_item['custom_price'] ) ) {
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		$configured = wcf()->utils->get_selected_checkout_products( $checkout_id );
+
+		if ( ! is_array( $configured ) ) {
+			return false;
+		}
+
+		// Each guard below is relaxed only for the matching merchant-enabled feature, so a
+		// store that genuinely lets the shopper edit the cart, pick a subset of products, or
+		// change quantities keeps working, while the default configuration stays protected.
+		$cart_editing_allowed      = ( 'yes' === wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-remove-product-field' ) );
+		$product_selection_allowed = wcf()->utils->is_customer_product_selection_allowed( $checkout_id );
+		// Quantity editing is a Pro product-options feature: Pro shows the quantity input only while
+		// product options are on, so a quantity setting left on under disabled product options (or on
+		// a free-only site) relaxes nothing.
+		$quantity_editing_allowed = _is_cartflows_pro()
+			&& 'yes' === wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-enable-product-options' )
+			&& 'yes' === wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-enable-product-quantity' );
+
+		// The product a ticked "Replace main product" order bump took out of the cart, or 0.
+		$replaced_product_id = $this->get_bump_replaced_product_id( $checkout_id, $configured );
+
+		// The configured rows, keyed by position. "Required" = merchant-added to the cart.
+		$rows = array();
+
+		foreach ( $configured as $product ) {
+
+			if ( ! is_array( $product ) || empty( $product['product'] ) || ! is_scalar( $product['product'] ) ) {
+				continue;
+			}
+
+			// A configured variation stores the variation id, but the cart line reports its
+			// parent in product_id, so both sides are compared on the parent.
+			$configured_id = absint( $product['product'] );
+			$quantity      = isset( $product['quantity'] ) && is_scalar( $product['quantity'] ) ? absint( $product['quantity'] ) : 1;
+			$quantity      = max( 1, $quantity );
+
+			// WooCommerce caps a sold-individually product at one unit per line (class-wc-cart.php),
+			// so the build adds a single unit however many this row configured. A loaded variation
+			// inherits the setting from its parent, so one check covers simple products and
+			// variations alike. Expect one too: holding the capped line to the configured quantity
+			// below would otherwise read as a shortfall and block every order on the step.
+			$configured_product = wc_get_product( $configured_id );
+
+			if ( $configured_product instanceof WC_Product && $configured_product->is_sold_individually() ) {
+				$quantity = 1;
+			}
+
+			$is_required = ! ( empty( $product['add_to_cart'] ) || 'no' === $product['add_to_cart'] );
+
+			// The replace bump removes every cart line whose product or variation id is the replaced
+			// product's id, so a row it took out of the cart is not required while the bump is in it.
+			if ( $replaced_product_id && ( $replaced_product_id === $configured_id || $replaced_product_id === $this->resolve_parent_product_id( $configured_id ) ) ) {
+				$is_required = false;
+			}
+
+			// The cart build skips a product it cannot add (deleted, out of stock, short of stock,
+			// or a variable product with no variation to pick), so such a row is not required either.
+			if ( $is_required && ! $this->can_add_checkout_row( $configured_id, $quantity ) ) {
+				$is_required = false;
+			}
+
+			$rows[] = array(
+				'unique_id'  => isset( $product['unique_id'] ) && is_scalar( $product['unique_id'] ) ? (string) $product['unique_id'] : '',
+				'product_id' => $this->resolve_parent_product_id( $configured_id ),
+				'quantity'   => $quantity,
+				'required'   => $is_required,
+				'in_cart'    => 0,
+				'discounted' => 0,
+				'matched'    => false,
+			);
+		}
+
+		// Rows sharing a unique_id (a copied row) cannot tell their lines apart, so they are
+		// compared per product with the lines that match no row.
+		$unique_id_counts = array();
+
+		foreach ( $rows as $row ) {
+			$unique_id_counts[ $row['unique_id'] ] = isset( $unique_id_counts[ $row['unique_id'] ] ) ? $unique_id_counts[ $row['unique_id'] ] + 1 : 1;
+		}
+
+		foreach ( $rows as $index => $row ) {
+
+			if ( '' !== $row['unique_id'] && $unique_id_counts[ $row['unique_id'] ] > 1 ) {
+				$rows[ $index ]['unique_id'] = '';
+			}
+		}
+
+		// Lines that match no row, per product: their quantity, and the part that carries a custom price.
+		// Only the step's own configured products carry wcf_product_data. Order bumps,
+		// pre-checkout offers and other add-ons are priced by their own modules (they set a
+		// custom price but no wcf_product_data), so they are out of scope here and left alone.
+		$loose_qty        = array();
+		$loose_discounted = array();
+
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+
+			if ( ! isset( $cart_item['wcf_product_data'] ) ) {
+				continue;
+			}
+
+			// A custom price is only trusted on a line tagged with this step. Pro re-adds a line for
+			// the step named in the request, so a line tagged with another step carries that step's
+			// discount, which this step's configuration cannot vouch for.
+			if ( isset( $cart_item['custom_price'] ) && $this->get_line_checkout_id( $cart_item ) !== $checkout_id ) {
+				return true;
+			}
+
+			$product_id    = absint( $cart_item['product_id'] );
+			$item_qty      = isset( $cart_item['quantity'] ) ? absint( $cart_item['quantity'] ) : 0;
+			$is_discounted = isset( $cart_item['custom_price'] );
+			$row_index     = $this->find_checkout_row_of_line( $rows, $cart_item, $checkout_id );
+
+			if ( null !== $row_index ) {
+				$rows[ $row_index ]['matched']     = true;
+				$rows[ $row_index ]['in_cart']    += $item_qty;
+				$rows[ $row_index ]['discounted'] += $is_discounted ? $item_qty : 0;
+				continue;
+			}
+
+			$loose_qty[ $product_id ] = isset( $loose_qty[ $product_id ] ) ? $loose_qty[ $product_id ] + $item_qty : $item_qty;
+
+			if ( $is_discounted ) {
+				$loose_discounted[ $product_id ] = isset( $loose_discounted[ $product_id ] ) ? $loose_discounted[ $product_id ] + $item_qty : $item_qty;
+			}
+		}
+
+		// Rows no line matched are compared per product against the lines that matched no row.
+		$loose_required   = array();
+		$loose_configured = array();
+
+		foreach ( $rows as $row ) {
+
+			if ( $row['matched'] ) {
+				continue;
+			}
+
+			$product_id = $row['product_id'];
+
+			$loose_configured[ $product_id ] = isset( $loose_configured[ $product_id ] ) ? $loose_configured[ $product_id ] + $row['quantity'] : $row['quantity'];
+
+			if ( $row['required'] ) {
+				$loose_required[ $product_id ] = isset( $loose_required[ $product_id ] ) ? $loose_required[ $product_id ] + $row['quantity'] : $row['quantity'];
+			}
+		}
+
+		// (1) A required product is missing. Legitimate only when the shopper had a sanctioned
+		// way to omit it: the step allows cart editing, or it allows customer product selection.
+		if ( ! $cart_editing_allowed && ! $product_selection_allowed ) {
+
+			foreach ( $rows as $row ) {
+
+				if ( $row['matched'] && $row['required'] && $row['in_cart'] < $row['quantity'] ) {
+					return true;
+				}
+			}
+
+			foreach ( $loose_required as $product_id => $quantity ) {
+
+				$in_cart = isset( $loose_qty[ $product_id ] ) ? $loose_qty[ $product_id ] : 0;
+
+				if ( $in_cart < $quantity ) {
+					return true;
+				}
+			}
+		}
+
+		// (2) A discounted (custom-priced) line carries more units than its row configured,
+		// or sits on a product the step never configured. Legitimate only when the step allows
+		// the shopper to change quantities; otherwise an inflated discounted quantity is tampering.
+		if ( ! $quantity_editing_allowed ) {
+
+			foreach ( $rows as $row ) {
+
+				if ( $row['discounted'] > $row['quantity'] ) {
+					return true;
+				}
+			}
+
+			foreach ( $loose_discounted as $product_id => $quantity ) {
+
+				$allowed = isset( $loose_configured[ $product_id ] ) ? $loose_configured[ $product_id ] : 0;
+
+				if ( $allowed < 1 || $quantity > $allowed ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a step is one a shopper can check out on: a published CartFlows checkout step.
+	 *
+	 * Someone who can edit the step (an admin previewing a draft) may also check out on it.
+	 *
+	 * @param int $checkout_id Step post ID.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private function is_open_checkout_step( $checkout_id ) {
+
+		if ( ! $checkout_id || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $checkout_id ) || 'checkout' !== get_post_meta( $checkout_id, 'wcf-step-type', true ) ) {
+			return false;
+		}
+
+		return 'publish' === get_post_status( $checkout_id ) || current_user_can( 'edit_post', $checkout_id );
+	}
+
+	/**
+	 * Find the configured row a tagged cart line was added for.
+	 *
+	 * The cart build and Pro's product options tag each line with its row's unique_id. A line
+	 * matches a row when it carries that id, is tagged with this step, and holds the row's
+	 * product (or one of its variations).
+	 *
+	 * @param array<int, array<string, mixed>> $rows        The step's rows, as built by cart_has_checkout_product_tampering().
+	 * @param array<string, mixed>             $cart_item   Cart item.
+	 * @param int                              $checkout_id Checkout (step) post ID.
+	 * @since x.x.x
+	 * @return int|null Index of the row in $rows, or null when the line matches none.
+	 */
+	private function find_checkout_row_of_line( $rows, $cart_item, $checkout_id ) {
+
+		$product_data = isset( $cart_item['wcf_product_data'] ) && is_array( $cart_item['wcf_product_data'] ) ? $cart_item['wcf_product_data'] : array();
+		$unique_id    = isset( $product_data['unique_id'] ) && is_scalar( $product_data['unique_id'] ) ? (string) $product_data['unique_id'] : '';
+
+		if ( '' === $unique_id || $this->get_line_checkout_id( $cart_item ) !== $checkout_id ) {
+			return null;
+		}
+
+		$product_id = isset( $cart_item['product_id'] ) && is_scalar( $cart_item['product_id'] ) ? absint( $cart_item['product_id'] ) : 0;
+
+		foreach ( $rows as $index => $row ) {
+
+			if ( $unique_id === $row['unique_id'] && $product_id === $row['product_id'] ) {
+				return $index;
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Whether the cart build can put a configured product in the cart right now.
+	 *
+	 * Mirrors the build: a variable product adds the variation matching its default attributes,
+	 * or else its first published in-stock variation; anything else adds the product itself.
+	 * WooCommerce then refuses a product that is not purchasable or is short of stock.
+	 *
+	 * @param int $product_id Configured product or variation ID.
+	 * @param int $quantity   Configured quantity.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private function can_add_checkout_row( $product_id, $quantity ) {
+
+		$product = wc_get_product( $product_id );
+
+		if ( ! $product instanceof WC_Product || $product->is_type( array( 'grouped', 'external' ) ) ) {
+			return false;
+		}
+
+		if ( ! $product->is_type( 'variable' ) ) {
+			// A configured variation must name a concrete value for every one of its attributes. One
+			// left as "Any <attribute>" gives the build no value to add the line with, so WooCommerce
+			// refuses it and no line appears; treat it as one the build cannot add, like out of stock.
+			if ( $product->is_type( 'variation' ) && ! $this->variation_is_fully_specified( $product ) ) {
+				return false;
+			}
+
+			return $this->can_buy_quantity( $product, $quantity );
+		}
+
+		$default_attributes = $product->get_default_attributes();
+
+		foreach ( $product->get_children() as $variation_id ) {
+
+			$variation = wc_get_product( $variation_id );
+
+			if ( ! $variation instanceof WC_Product ) {
+				continue;
+			}
+
+			if ( ! empty( $default_attributes ) ) {
+				// The same loose comparison the build uses to pick the default variation. The picked
+				// variation must also name every attribute concretely, or the build's line is refused.
+				if ( $default_attributes == $variation->get_attributes() && $this->variation_is_fully_specified( $variation ) && $this->can_buy_quantity( $variation, $quantity ) ) { // phpcs:ignore Universal.Operators.StrictComparisons.LooseEqual, WordPress.PHP.StrictComparisons.LooseComparison
+					return true;
+				}
+				continue;
+			}
+
+			// With no default, the build adds the first published in-stock variation and stops there,
+			// even when that one is left as "Any" and WooCommerce refuses it. So the row is required
+			// only if that same variation can be added; a later variation is never tried.
+			if ( $variation->is_in_stock() && 'publish' === $variation->get_status() ) {
+				return $this->variation_is_fully_specified( $variation ) && $this->can_buy_quantity( $variation, $quantity );
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether WooCommerce lets this product into the cart in this quantity.
+	 *
+	 * @param WC_Product $product  Product or variation.
+	 * @param int        $quantity Quantity.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private function can_buy_quantity( $product, $quantity ) {
+
+		return $product->is_purchasable() && $product->is_in_stock() && $product->has_enough_stock( $quantity );
+	}
+
+	/**
+	 * Whether a variation names a concrete value for every one of its variation attributes.
+	 *
+	 * A variation attribute left as "Any <attribute>" is stored as an empty value. WooCommerce cannot
+	 * add such a variation to the cart without the shopper choosing that attribute, so the build
+	 * produces a line it refuses and no line appears. The integrity check mirrors that: a variation
+	 * with any "Any" attribute is one the build cannot add, so the row it configures is not required.
+	 *
+	 * @param WC_Product $variation Variation product.
+	 * @since x.x.x
+	 * @return bool
+	 */
+	private function variation_is_fully_specified( $variation ) {
+
+		if ( ! $variation instanceof WC_Product_Variation ) {
+			return false;
+		}
+
+		foreach ( $variation->get_variation_attributes() as $value ) {
+
+			if ( '' === $value ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The checkout step a CartFlows cart line is tagged with.
+	 *
+	 * @param array<string, mixed> $cart_item Cart item.
+	 * @since x.x.x
+	 * @return int Step ID from the line's wcf_product_data, or 0 when it has none.
+	 */
+	private function get_line_checkout_id( $cart_item ) {
+
+		$product_data = isset( $cart_item['wcf_product_data'] ) && is_array( $cart_item['wcf_product_data'] ) ? $cart_item['wcf_product_data'] : array();
+
+		return isset( $product_data['wcf_checkout_id'] ) && is_scalar( $product_data['wcf_checkout_id'] ) ? absint( $product_data['wcf_checkout_id'] ) : 0;
+	}
+
+	/**
+	 * Find the product a ticked "Replace main product" order bump took out of the cart.
+	 *
+	 * With that CartFlows Pro bump setting on, ticking the bump removes the step's first configured
+	 * product from the cart (Pro always replaces the first row, and never on the global checkout).
+	 * That is a merchant-configured swap, not tampering, so the integrity check must not then
+	 * report the product as missing. Only a bump this step really offers counts: it is looked up
+	 * by the cart line's ob_id in the step's own saved order bumps, and must be enabled with
+	 * "replace main product" set. Removing the bump line brings the requirement back.
+	 *
+	 * @param int                                     $checkout_id Checkout (step) post ID.
+	 * @param array<int|string, array<string, mixed>> $configured  The step's configured products.
+	 * @since x.x.x
+	 * @return int Configured product (or variation) id of the replaced row, or 0 when nothing was replaced.
+	 */
+	private function get_bump_replaced_product_id( $checkout_id, $configured ) {
+
+		$first_product_id = isset( $configured[0]['product'] ) && is_scalar( $configured[0]['product'] ) ? absint( $configured[0]['product'] ) : 0;
+
+		if ( ! $first_product_id ) {
+			return 0;
+		}
+
+		$common = Cartflows_Helper::get_common_settings();
+
+		if ( isset( $common['global_checkout'] ) && intval( $common['global_checkout'] ) === intval( $checkout_id ) ) {
+			return 0;
+		}
+
+		$order_bumps = wcf()->options->get_checkout_meta_value( $checkout_id, 'wcf-order-bumps' );
+
+		if ( ! is_array( $order_bumps ) || empty( $order_bumps ) ) {
+			return 0;
+		}
+
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+
+			if ( empty( $cart_item['cartflows_bump'] ) || ! isset( $cart_item['ob_id'] ) || ! is_scalar( $cart_item['ob_id'] ) ) {
+				continue;
+			}
+
+			$ob_id = (string) $cart_item['ob_id'];
+
+			foreach ( $order_bumps as $order_bump ) {
+
+				if ( ! is_array( $order_bump ) || ! isset( $order_bump['id'] ) || ! is_scalar( $order_bump['id'] ) || (string) $order_bump['id'] !== $ob_id ) {
+					continue;
+				}
+
+				$is_enabled = ! ( isset( $order_bump['status'] ) && false === $order_bump['status'] );
+				$replaces   = isset( $order_bump['replace_product'] ) && 'yes' === $order_bump['replace_product'];
+
+				if ( $is_enabled && $replaces ) {
+					return $first_product_id;
+				}
+			}
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Resolve a product id to its parent when it is a variation.
+	 *
+	 * A checkout product can be configured as a specific variation, whose id does not match the
+	 * parent product_id a cart line reports. Normalising both to the parent lets the integrity
+	 * check compare like with like instead of rejecting every variation checkout.
+	 *
+	 * @param int $product_id Configured product or variation id.
+	 * @since x.x.x
+	 * @return int Parent product id for a variation, otherwise the id unchanged.
+	 */
+	private function resolve_parent_product_id( $product_id ) {
+
+		$product = wc_get_product( $product_id );
+
+		if ( $product && $product->is_type( 'variation' ) ) {
+			$parent_id = $product->get_parent_id();
+
+			if ( $parent_id ) {
+				return absint( $parent_id );
+			}
+		}
+
+		return absint( $product_id );
 	}
 
 	/**

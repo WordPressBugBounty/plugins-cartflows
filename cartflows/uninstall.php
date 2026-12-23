@@ -57,6 +57,9 @@ if ( 'enable' === $is_delete ) {
 
 		'wcf-instant-checkout-notice-skipped',
 		'nps-survey-cartflows',
+
+		// AI credits connection: holds the account_ref, a credential.
+		'cartflows_auth',
 	);
 
 	foreach ( $options as $index => $key ) {
@@ -67,6 +70,10 @@ if ( 'enable' === $is_delete ) {
 	// legacy admin's soft-promo notice. The fourth arg ($delete_all = true)
 	// removes the meta for every user in one query.
 	delete_metadata( 'user', 0, 'cartflows-switch-to-new-ui-notice', '', true );
+
+	// AI connection: the success-banner transient and the keys of unfinished connect flows.
+	delete_transient( 'cartflows_auth_connected_notice' );
+	delete_metadata( 'user', 0, '_cartflows_ai_pending_key', '', true );
 
 	// Black Friday 2026 nudge dismissals (Dashboard bar and widget box), for every user.
 	delete_metadata( 'user', 0, 'cartflows_bf_2026_dismissed_bar', '', true );

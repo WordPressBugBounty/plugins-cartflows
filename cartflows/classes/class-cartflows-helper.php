@@ -329,6 +329,102 @@ class Cartflows_Helper {
 	}
 
 	/**
+	 * Repoint the step IDs stored in a cloned funnel's routing meta to the cloned steps.
+	 * IDs outside the map are left alone; the two filters below supply the single-ID and list-of-rows meta keys.
+	 *
+	 * @since x.x.x
+	 * @param array<int,int>                 $step_id_map    Origin step ID => cloned step ID.
+	 * @param array<int,array<string,mixed>> $new_flow_steps Cloned steps, each carrying an 'id'.
+	 * @return void
+	 */
+	public static function remap_cloned_step_ids( $step_id_map, $new_flow_steps ) {
+
+		if ( ! is_array( $step_id_map ) || empty( $step_id_map ) || ! is_array( $new_flow_steps ) || empty( $new_flow_steps ) ) {
+			return;
+		}
+
+		// Empty in free; the offer module (Pro) contributes the keys for both shapes.
+		$flat_keys = apply_filters( 'cartflows_clone_flow_step_id_meta_keys', array() );
+		$flat_keys = is_array( $flat_keys ) ? $flat_keys : array();
+
+		$nested_keys = apply_filters( 'cartflows_clone_flow_step_id_nested_meta_keys', array() );
+		$nested_keys = is_array( $nested_keys ) ? $nested_keys : array();
+
+		if ( empty( $flat_keys ) && empty( $nested_keys ) ) {
+			return;
+		}
+
+		foreach ( $new_flow_steps as $cloned_step ) {
+
+			$id_raw         = isset( $cloned_step['id'] ) && is_scalar( $cloned_step['id'] ) ? $cloned_step['id'] : 0;
+			$cloned_step_id = absint( $id_raw );
+
+			if ( ! $cloned_step_id ) {
+				continue;
+			}
+
+			// Scalar routing meta.
+			foreach ( $flat_keys as $meta_key ) {
+
+				if ( ! is_string( $meta_key ) || '' === $meta_key ) {
+					continue;
+				}
+
+				$stored     = get_post_meta( $cloned_step_id, $meta_key, true );
+				$old_target = is_scalar( $stored ) ? absint( $stored ) : 0;
+
+				if ( $old_target && isset( $step_id_map[ $old_target ] ) ) {
+					update_post_meta( $cloned_step_id, $meta_key, absint( $step_id_map[ $old_target ] ) );
+				}
+			}
+
+			// Nested routing meta: a list of rows, each an array whose named sub-fields hold step IDs.
+			foreach ( $nested_keys as $meta_key => $sub_fields ) {
+
+				if ( ! is_string( $meta_key ) || '' === $meta_key || ! is_array( $sub_fields ) || empty( $sub_fields ) ) {
+					continue;
+				}
+
+				$rows = get_post_meta( $cloned_step_id, $meta_key, true );
+
+				if ( ! is_array( $rows ) || empty( $rows ) ) {
+					continue;
+				}
+
+				$changed = false;
+
+				foreach ( $rows as $row_index => $row ) {
+
+					if ( ! is_array( $row ) ) {
+						continue;
+					}
+
+					foreach ( $sub_fields as $sub_field ) {
+
+						if ( ! is_string( $sub_field ) || ! isset( $row[ $sub_field ] ) || ! is_scalar( $row[ $sub_field ] ) ) {
+							continue;
+						}
+
+						$old_target = absint( $row[ $sub_field ] );
+
+						if ( $old_target && isset( $step_id_map[ $old_target ] ) ) {
+							// Keep the stored type, so strict comparisons still match.
+							$rows[ $row_index ][ $sub_field ] = is_string( $row[ $sub_field ] )
+								? (string) absint( $step_id_map[ $old_target ] )
+								: absint( $step_id_map[ $old_target ] );
+							$changed                          = true;
+						}
+					}
+				}
+
+				if ( $changed ) {
+					update_post_meta( $cloned_step_id, $meta_key, $rows );
+				}
+			}
+		}
+	}
+
+	/**
 	 * Get single debug options
 	 *
 	 * @since 1.1.4
@@ -1353,6 +1449,16 @@ class Cartflows_Helper {
 			'wcf-checkout-products',
 			'wcf-optin-product',
 			'wcf-testing',
+			// Generated raw-CSS caches; regenerated on render, never import them.
+			'wcf-dynamic-css',
+			'wcf-dynamic-css-version',
+			'wcf-pro-dynamic-css',
+			// Built from the font settings on render; an imported one would load another host's stylesheet.
+			'wcf-field-google-font-url',
+			// Elementor prints its CSS cache raw; it rebuilds all three from _elementor_data.
+			'_elementor_css',
+			'_elementor_page_assets',
+			'_elementor_element_cache',
 		);
 
 		if ( $step_id && 'yes' === get_post_meta( $step_id, 'cartflows_imported_step', true ) ) {
@@ -1406,6 +1512,12 @@ class Cartflows_Helper {
 	 * @return bool True if the meta key is allowed.
 	 */
 	public function is_meta_key_allowed_for_import( $meta_key ) {
+
+		// Exact keys the export writes that match no allowed prefix (e.g. instant-layout-style).
+		if ( in_array( $meta_key, $this->get_allowed_import_meta_keys(), true ) ) {
+			return true;
+		}
+
 		$allowed_prefixes = $this->get_allowed_import_meta_key_prefixes();
 
 		foreach ( $allowed_prefixes as $prefix ) {
@@ -1415,6 +1527,244 @@ class Cartflows_Helper {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Exact meta keys allowed for import although they have no `wcf-` or `cartflows_` prefix.
+	 *
+	 * @since x.x.x
+	 * @return array<int, string> Exact meta keys allowed for import.
+	 */
+	public function get_allowed_import_meta_keys() {
+		return apply_filters(
+			'cartflows_allowed_import_meta_keys',
+			array(
+				'instant-layout-style',
+			)
+		);
+	}
+
+	/**
+	 * Import meta keys printed without escaping, so importing them needs `unfiltered_html`.
+	 *
+	 * @since x.x.x
+	 * @return array<int, string> Meta keys that require `unfiltered_html` to import.
+	 */
+	public function get_script_import_meta_keys() {
+		$keys = array(
+			'wcf-custom-script',
+			'wcf-step-custom-js',
+			'wcf-step-custom-css',
+			'wcf-flow-custom-js',
+			'wcf-flow-custom-css',
+			'wcf-flow-custom-script',
+			// CartFlows Pro offer scripts (saved as script fields on offer steps).
+			'wcf-offer-accept-script',
+			'wcf-offer-reject-script',
+			'_elementor_data',
+			'_elementor_draft',
+			'_elementor_page_settings',
+			'_fl_builder_data',
+			'_fl_builder_draft',
+			'_fl_builder_data_settings',
+		);
+
+		return apply_filters( 'cartflows_script_import_meta_keys', $keys );
+	}
+
+	/**
+	 * Flow meta keys never accepted from imported JSON.
+	 * The importer rebuilds `wcf-steps` itself; an imported value could point the flow at any post.
+	 *
+	 * @since x.x.x
+	 * @return array<int, string> Flow meta keys blocked from import.
+	 */
+	public function get_blocked_flow_import_meta_keys() {
+		$keys = array(
+			'wcf-steps',
+			'wcf-steps-backup',
+		);
+
+		return apply_filters( 'cartflows_blocked_flow_import_meta_keys', $keys );
+	}
+
+	/**
+	 * Keep only the custom attributes the field editor produces.
+	 * WooCommerce prints each name as is, so a name such as `onfocus` would run as an event handler.
+	 *
+	 * @since x.x.x
+	 * @param mixed $attributes Raw custom_attributes (expected associative array).
+	 * @return array<string, mixed> Sanitized attributes limited to the allow-list.
+	 */
+	public static function sanitize_checkout_field_custom_attributes( $attributes ) {
+
+		if ( ! is_array( $attributes ) ) {
+			return array();
+		}
+
+		$sanitized = array();
+
+		foreach ( $attributes as $attr_key => $attr_value ) {
+
+			switch ( $attr_key ) {
+				case 'min':
+				case 'max':
+					// An empty value is kept, because the editor stores it.
+					if ( is_scalar( $attr_value ) ) {
+						$value = sanitize_text_field( (string) $attr_value );
+						if ( '' === $value || self::is_number_date_time_value( $value ) ) {
+							$sanitized[ $attr_key ] = $value;
+						}
+					}
+					break;
+
+				case 'file_size':
+					if ( is_scalar( $attr_value ) && '' !== (string) $attr_value ) {
+						$sanitized[ $attr_key ] = absint( $attr_value );
+					}
+					break;
+
+				case 'accepted_file_types':
+					$sanitized[ $attr_key ] = self::sanitize_accepted_file_types( is_scalar( $attr_value ) ? (string) $attr_value : '' );
+					break;
+
+				default:
+					// Any other attribute name (e.g. event handlers like onfocus) is dropped.
+					break;
+			}
+		}
+
+		return $sanitized;
+	}
+
+	/**
+	 * Whether a string is a plain number, date or time token (for min/max attributes).
+	 *
+	 * Covers number, date, time, datetime-local, month and week input values.
+	 *
+	 * @since x.x.x
+	 * @param string $value Value to test.
+	 * @return bool
+	 */
+	public static function is_number_date_time_value( $value ) {
+		// The field editor stores datetime-local with a space instead of the HTML "T".
+		return 1 === preg_match(
+			'/^(?:-?\d+(?:\.\d+)?|\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?|\d{2}:\d{2}(?::\d{2})?|\d{4}-\d{2}|\d{4}-W\d{2})$/',
+			$value
+		);
+	}
+
+	/**
+	 * Whether a meta key stores checkout/opt-in field definitions.
+	 *
+	 * @since x.x.x
+	 * @param string $meta_key Meta key.
+	 * @return bool
+	 */
+	public static function is_field_definition_meta_key( $meta_key ) {
+		return 0 === strpos( $meta_key, 'wcf_fields_' )
+			|| 0 === strpos( $meta_key, 'wcf_field_order_' )
+			|| 0 === strpos( $meta_key, 'wcf-optin-fields-' );
+	}
+
+	/**
+	 * Clean the custom attributes and class lists of every field in an imported field definition.
+	 *
+	 * @since x.x.x
+	 * @param mixed $value Field-definition meta value (associative array of field configs).
+	 * @return mixed Sanitized value (unchanged when not an array).
+	 */
+	public static function sanitize_imported_field_definition_meta( $value ) {
+
+		if ( ! is_array( $value ) ) {
+			return $value;
+		}
+
+		foreach ( $value as $field_key => $field ) {
+			if ( ! is_array( $field ) ) {
+				continue;
+			}
+
+			if ( isset( $field['custom_attributes'] ) ) {
+				$value[ $field_key ]['custom_attributes'] = self::sanitize_checkout_field_custom_attributes( $field['custom_attributes'] );
+			}
+
+			// WooCommerce prints a radio field's label_class unescaped, so a quoted value is stored XSS.
+			foreach ( $field as $meta_key => $meta_value ) {
+				if ( 'class' === $meta_key || ( is_string( $meta_key ) && '_class' === substr( $meta_key, -6 ) ) ) {
+					$value[ $field_key ][ $meta_key ] = self::sanitize_checkout_field_class_list( $meta_value );
+				}
+			}
+		}
+
+		return $value;
+	}
+
+	/**
+	 * Drop the custom attributes of a rendered field that could run or restyle something.
+	 * WooCommerce escapes the rest, so data-*, pattern, maxlength and similar stay.
+	 *
+	 * @since x.x.x
+	 * @param array<int|string, mixed> $attributes Attribute values by name.
+	 * @return array<int|string, mixed>
+	 */
+	public static function remove_unsafe_field_attributes( $attributes ) {
+
+		foreach ( $attributes as $name => $value ) {
+			if ( ! is_scalar( $value ) || ! preg_match( '/^(?!on|style$)[a-z][a-z0-9_:.-]*$/i', (string) $name ) ) {
+				unset( $attributes[ $name ] );
+			}
+		}
+
+		return $attributes;
+	}
+
+	/**
+	 * Reduce a field's class value to safe CSS class tokens, because WooCommerce prints a radio label's class unescaped.
+	 * An array stays an array and a string stays a string.
+	 *
+	 * @since x.x.x
+	 * @param mixed $classes Class value from a field definition (array or string).
+	 * @return array<int, string>|string Sanitized class tokens.
+	 */
+	public static function sanitize_checkout_field_class_list( $classes ) {
+
+		$was_string = is_string( $classes );
+
+		if ( $was_string ) {
+			$parts   = preg_split( '/\s+/', trim( $classes ) );
+			$classes = is_array( $parts ) ? $parts : array();
+		}
+
+		if ( ! is_array( $classes ) ) {
+			return $was_string ? '' : array();
+		}
+
+		$sanitized = array();
+
+		foreach ( $classes as $class ) {
+			if ( ! is_scalar( $class ) ) {
+				continue;
+			}
+
+			// A single entry may still hold several space-separated tokens; keep each safe one.
+			$tokens = preg_split( '/\s+/', trim( (string) $class ) );
+
+			if ( ! is_array( $tokens ) ) {
+				continue;
+			}
+
+			foreach ( $tokens as $token ) {
+				// Like sanitize_html_class(), but keeps the characters utility classes such as md:w-1/2 use.
+				$token = (string) preg_replace( '/[^A-Za-z0-9_:\/\[\].%-]/', '', $token );
+
+				if ( '' !== $token ) {
+					$sanitized[] = $token;
+				}
+			}
+		}
+
+		return $was_string ? implode( ' ', $sanitized ) : $sanitized;
 	}
 
 	/**

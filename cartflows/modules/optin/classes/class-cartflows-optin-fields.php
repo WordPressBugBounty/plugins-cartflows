@@ -124,6 +124,18 @@ class Cartflows_Optin_Fields {
 						$original_fieldset[ $fieldset_key ]['label_class'][] = 'input-radio';
 						$original_fieldset[ $fieldset_key ]['class'][]       = 'wcf-input-radio-field-wrapper';
 					}
+
+					// Defense in depth: drop event handlers, but keep what other plugins set on their own fields.
+					if ( ! empty( $original_fieldset[ $fieldset_key ]['custom_attributes'] ) && is_array( $original_fieldset[ $fieldset_key ]['custom_attributes'] ) ) {
+						$original_fieldset[ $fieldset_key ]['custom_attributes'] = \Cartflows_Helper::remove_unsafe_field_attributes( $original_fieldset[ $fieldset_key ]['custom_attributes'] );
+					}
+
+					// WooCommerce prints a radio label's class unescaped, and a value saved before the import scrub may still be stored.
+					foreach ( array( 'label_class', 'class' ) as $wcf_class_key ) {
+						if ( isset( $original_fieldset[ $fieldset_key ][ $wcf_class_key ] ) ) {
+							$original_fieldset[ $fieldset_key ][ $wcf_class_key ] = \Cartflows_Helper::sanitize_checkout_field_class_list( $original_fieldset[ $fieldset_key ][ $wcf_class_key ] );
+						}
+					}
 				}
 			}
 		}

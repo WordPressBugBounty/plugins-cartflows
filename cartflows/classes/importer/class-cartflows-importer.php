@@ -66,15 +66,34 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 
 			$export_all = apply_filters( 'cartflows_export_all', true );
 
+			/**
+			 * CartFlows helper instance.
+			 *
+			 * @var Cartflows_Helper $helper
+			 */
+			$helper = Cartflows_Helper::get_instance();
+
 			$new_steps = array();
 			$steps     = get_post_meta( $flow_id, 'wcf-steps', true );
 			if ( is_array( $steps ) ) {
 				foreach ( $steps as $key => $step ) {
 
+					$step_id = isset( $step['id'] ) ? absint( $step['id'] ) : 0;
+
+					// Only export genuine steps of this flow, so a tampered wcf-steps cannot read arbitrary posts (IDOR).
+					if ( ! $step_id || CARTFLOWS_STEP_POST_TYPE !== get_post_type( $step_id ) ) {
+						continue;
+					}
+
+					$step_flow_id = get_post_meta( $step_id, 'wcf-flow-id', true );
+					if ( ! is_scalar( $step_flow_id ) || (int) $step_flow_id !== (int) $flow_id ) {
+						continue;
+					}
+
 					// Add step post meta.
 					$all_meta = get_post_meta( $step['id'] );
 
-					$exclude_step_meta_keys = Cartflows_Helper::get_instance()->get_meta_keys_to_exclude_from_import( $step['id'] );
+					$exclude_step_meta_keys = $helper->get_meta_keys_to_exclude_from_import( $step['id'] );
 
 					if ( is_array( $all_meta ) ) {
 
@@ -150,6 +169,12 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 			$flows = array();
 			if ( $query->posts ) {
 				foreach ( $query->posts as $key => $post_id ) {
+
+					// Export only what the current user may edit, as the single and bulk exports do.
+					if ( is_user_logged_in() && ! current_user_can( 'edit_post', $post_id ) ) {
+						continue;
+					}
+
 					$flows[] = $this->get_flow_export_data( $post_id );
 				}
 			}
@@ -159,18 +184,126 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 
 
 		/**
+		 * Script and builder meta keys the last import skipped for lack of `unfiltered_html`.
+		 *
+		 * @var array<int, string>
+		 */
+		private $import_stripped_script_keys = array();
+
+		/**
 		 * Import flow from the JSON data
 		 *
 		 * @since 1.6.15
 		 * @param  array $flows JSON array.
-		 * @return void
+		 * @return array<string, array<int, string>> Import summary: `stripped_script_keys` lists
+		 *                                            the script/builder meta keys left out because
+		 *                                            the importer lacked `unfiltered_html` (empty
+		 *                                            when nothing was stripped).
 		 */
 		public function import_from_json_data( $flows ) {
+
+			$this->import_stripped_script_keys = array();
+
 			if ( $flows ) {
 
 				foreach ( $flows as $key => $flow ) {
 					$this->import_single_flow_from_json( $flow );
 				}
+			}
+
+			return array(
+				'stripped_script_keys' => array_values( array_unique( $this->import_stripped_script_keys ) ),
+			);
+		}
+
+		/**
+		 * Whether an imported meta value has content.
+		 * Exports include empty script keys too, and those must not be reported as skipped.
+		 *
+		 * @param mixed $value Raw meta value at the point it would be stripped.
+		 * @return bool
+		 */
+		private function import_value_has_content( $value ) {
+			if ( is_string( $value ) && is_serialized( $value, true ) ) {
+				// Security: allowed_classes false prevents object injection while resolving emptiness.
+				$value = unserialize( stripslashes( $value ), array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, PHPCompatibility.FunctionUse.NewFunctionParameters.unserialize_optionsFound
+			}
+			if ( is_array( $value ) ) {
+				foreach ( $value as $item ) {
+					if ( $this->import_value_has_content( $item ) ) {
+						return true;
+					}
+				}
+				return false;
+			}
+			return is_scalar( $value ) && '' !== trim( (string) $value );
+		}
+
+		/**
+		 * The sanitize rule the normal save applies to each funnel and step setting.
+		 * Every step type is included, because the type in the JSON cannot be trusted.
+		 *
+		 * @since x.x.x
+		 * @return array<string, string> Rule name by meta key.
+		 */
+		private function get_meta_sanitize_rules() {
+
+			$fields = Cartflows_Default_Meta::get_instance()->get_flow_fields( 0 );
+
+			foreach ( array( 'landing', 'checkout', 'thankyou', 'optin', 'upsell', 'downsell' ) as $step_type ) {
+				$fields += AdminHelper::get_step_default_meta( $step_type, 0 );
+			}
+
+			return array_filter( wp_list_pluck( $fields, 'sanitize' ) );
+		}
+
+		/**
+		 * Clean an imported value the way the normal save would, for a user without `unfiltered_html`.
+		 * A value with no simple rule keeps only the HTML allowed in posts.
+		 *
+		 * @since x.x.x
+		 * @param mixed  $value Imported meta value; arrays are cleaned item by item.
+		 * @param string $rule  Sanitize rule of the meta key, or an empty string.
+		 * @return mixed
+		 */
+		private function sanitize_imported_meta_value( $value, $rule ) {
+
+			if ( is_array( $value ) ) {
+				foreach ( $value as $key => $item ) {
+					$value[ $key ] = $this->sanitize_imported_meta_value( $item, $rule );
+				}
+				return $value;
+			}
+
+			if ( ! is_string( $value ) ) {
+				return $value;
+			}
+
+			// Saving the meta strips slashes, so strip them before cleaning or they could hide a tag.
+			$value = wp_unslash( $value );
+
+			switch ( $rule ) {
+				case 'FILTER_SANITIZE_COLOR':
+					return (string) sanitize_hex_color( $value );
+
+				case 'FILTER_SANITIZE_NUMBER_INT':
+					return (string) filter_var( $value, FILTER_SANITIZE_NUMBER_INT );
+
+				case 'FILTER_SANITIZE_NUMBER_FLOAT':
+					return (string) filter_var( $value, FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION );
+
+				case 'FILTER_SANITIZE_URL':
+					return esc_url_raw( $value );
+
+				case 'FILTER_DEFAULT':
+				case 'FILTER_SANITIZE_STRING':
+				case 'FILTER_SANITIZE_FONT_FAMILY':
+				case 'FILTER_CARTFLOWS_ARRAY':
+					return sanitize_text_field( $value );
+
+				default:
+					// Without a tag there is nothing to strip, and kses would only re-encode ampersands.
+					return false === strpos( $value, '<' ) ? $value : wp_kses_post( $value );
 			}
 		}
 
@@ -187,11 +320,33 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 			// Read before the delete below, whose hook clears this option.
 			$old_global_checkout = get_option( '_cartflows_old_global_checkout', false );
 
+			/*
+			 * Import security gates: script/builder meta needs `unfiltered_html`, and a
+			 * store-checkout import rewrites global settings, so it needs `cartflows_manage_settings`.
+			 */
+			/**
+			 * CartFlows helper instance.
+			 *
+			 * @var Cartflows_Helper $helper
+			 */
+			$helper = Cartflows_Helper::get_instance();
+
+			// WP-CLI runs server-side with no current user; treat it as a trusted import.
+			$is_trusted_import      = ( defined( 'WP_CLI' ) && WP_CLI );
+			$can_author_scripts     = $is_trusted_import || current_user_can( 'unfiltered_html' );
+			$can_manage_settings    = $is_trusted_import || current_user_can( 'cartflows_manage_settings' );
+			$sanitize_rules         = $this->get_meta_sanitize_rules();
+			$script_import_keys     = array_merge( $helper->get_script_import_meta_keys(), array_keys( $sanitize_rules, 'FILTER_SCRIPT', true ) );
+			$blocked_flow_meta_keys = $helper->get_blocked_flow_import_meta_keys();
+
+			// Only treat this as a store-checkout import when the user may change global settings.
+			$is_store_checkout_import = isset( $flow['flow_type'] ) && 'store-checkout' === $flow['flow_type'] && $can_manage_settings;
+
 			// Check if this is a store checkout flow.
-			if ( isset( $flow['flow_type'] ) && 'store-checkout' === $flow['flow_type'] ) {
+			if ( $is_store_checkout_import ) {
 				// Get the current store checkout ID.
 				$store_checkout_id = Cartflows_Helper::get_global_setting( '_cartflows_store_checkout' );
-				
+
 				if ( ! empty( $store_checkout_id ) ) {
 					wp_delete_post( absint( $store_checkout_id ), true );
 				}
@@ -218,13 +373,37 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 			// Import flow_meta settings from the imported flow.
 			if ( isset( $flow['flow_meta'] ) && is_array( $flow['flow_meta'] ) ) {
 				foreach ( $flow['flow_meta'] as $meta_key => $meta_value ) {
+
+					// Never trust the step list from JSON; it could point the flow at arbitrary posts (IDOR).
+					if ( in_array( $meta_key, $blocked_flow_meta_keys, true ) ) {
+						continue;
+					}
+
+					// Only allow known meta-key prefixes, matching the step-meta import guard.
+					if ( ! $helper->is_meta_key_allowed_for_import( $meta_key ) ) {
+						continue;
+					}
+
+					// Script/builder meta requires `unfiltered_html`, as on the normal save path.
+					if ( ! $can_author_scripts && in_array( $meta_key, $script_import_keys, true ) ) {
+						// Count only keys that actually carried content; exports always include these keys, often empty.
+						if ( $this->import_value_has_content( $meta_value ) ) {
+							$this->import_stripped_script_keys[] = $meta_key;
+						}
+						continue;
+					}
+
+					if ( ! $can_author_scripts ) {
+						$meta_value = $this->sanitize_imported_meta_value( $meta_value, isset( $sanitize_rules[ $meta_key ] ) ? $sanitize_rules[ $meta_key ] : '' );
+					}
+
 					update_post_meta( $flow_id, $meta_key, $meta_value );
 					wcf()->logger->import_log( '(✓) Imported flow meta: ' . $meta_key );
 				}
 			}
-			
+
 			// If this is a store checkout flow, update the global setting.
-			if ( isset( $flow['flow_type'] ) && 'store-checkout' === $flow['flow_type'] ) {
+			if ( $is_store_checkout_import ) {
 				update_option( '_cartflows_store_checkout', $flow_id );
 				$checkout_id = $old_global_checkout ? absint( $old_global_checkout ) : $flow_id;
 				
@@ -251,7 +430,7 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 
 			if ( $flow['steps'] ) {
 
-				$exclude_meta_keys = Cartflows_Helper::get_instance()->get_meta_keys_to_exclude_from_import();
+				$exclude_meta_keys = $helper->get_meta_keys_to_exclude_from_import();
 
 				foreach ( $flow['steps'] as $key => $step ) {
 
@@ -264,8 +443,17 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 								continue;
 							}
 
-							// Security: Only allow meta keys matching known prefixes to prevent arbitrary DB writes.
-							if ( ! Cartflows_Helper::get_instance()->is_meta_key_allowed_for_import( $meta_key ) ) {
+							// Only allow known meta-key prefixes to prevent arbitrary DB writes.
+							if ( ! $helper->is_meta_key_allowed_for_import( $meta_key ) ) {
+								continue;
+							}
+
+							// Script/builder meta is output raw; gate it behind `unfiltered_html`.
+							if ( ! $can_author_scripts && in_array( $meta_key, $script_import_keys, true ) ) {
+								// Count only keys that actually carried content; exports always include these keys, often empty.
+								if ( $this->import_value_has_content( isset( $mvalue[0] ) ? $mvalue[0] : $mvalue ) ) {
+									$this->import_stripped_script_keys[] = $meta_key;
+								}
 								continue;
 							}
 
@@ -294,6 +482,15 @@ if ( ! class_exists( 'CartFlows_Importer' ) ) :
 							 * Kept this code for future code reference. Remove it after two updates.
 							 * $meta_value = maybe_unserialize( $mvalue[0] );
 							 * */
+
+							// Scrub event-handler attribute names from imported field definitions.
+							if ( Cartflows_Helper::is_field_definition_meta_key( $meta_key ) ) {
+								$meta_value = Cartflows_Helper::sanitize_imported_field_definition_meta( $meta_value );
+							}
+
+							if ( ! $can_author_scripts ) {
+								$meta_value = $this->sanitize_imported_meta_value( $meta_value, isset( $sanitize_rules[ $meta_key ] ) ? $sanitize_rules[ $meta_key ] : '' );
+							}
 
 							$new_all_meta[ $meta_key ] = $meta_value;
 

@@ -202,7 +202,8 @@ class MetaOps {
 									}
 
 									if ( ! empty( $value['custom_attributes'] ) ) {
-										$ordered_fields[ $field_key_name ]['custom_attributes'] = wc_clean( $value['custom_attributes'] );
+										// Allow-list attribute names so event handlers cannot be injected as keys (stored XSS).
+										$ordered_fields[ $field_key_name ]['custom_attributes'] = \Cartflows_Helper::sanitize_checkout_field_custom_attributes( $value['custom_attributes'] );
 									}
 
 									if ( true === $is_custom_field ) {
@@ -267,7 +268,8 @@ class MetaOps {
 									}
 
 									if ( ! empty( $value['custom_attributes'] ) ) {
-										$ordered_fields[ $field_key_name ]['custom_attributes'] = wc_clean( $value['custom_attributes'] );
+										// Allow-list attribute names so event handlers cannot be injected as keys (stored XSS).
+										$ordered_fields[ $field_key_name ]['custom_attributes'] = \Cartflows_Helper::sanitize_checkout_field_custom_attributes( $value['custom_attributes'] );
 									}
 
 									if ( true === $is_custom_field ) {

@@ -155,6 +155,20 @@ class Importer extends AjaxBase {
 			'redirect_url' => admin_url( 'admin.php?page=' . CARTFLOWS_SLUG ),
 		);
 
+		// A store-checkout import rewrites global settings, so it needs that capability.
+		$has_store_checkout = false;
+		if ( is_array( $flow_data ) ) {
+			foreach ( $flow_data as $single_flow ) {
+				if ( isset( $single_flow['flow_type'] ) && 'store-checkout' === $single_flow['flow_type'] ) {
+					$has_store_checkout = true;
+					break;
+				}
+			}
+		}
+		if ( $has_store_checkout && ! current_user_can( 'cartflows_manage_settings' ) ) {
+			wp_send_json_error( array( 'message' => $this->get_error_msg( 'permission' ) ) );
+		}
+
 		// Check if this is a Store Checkout flow and if one already exists.
 		if ( 'yes' === $check_store_checkout && 'yes' !== $force_import ) {
 			$existing_store_checkout = \Cartflows_Helper::get_global_setting( '_cartflows_store_checkout' );
@@ -180,7 +194,26 @@ class Importer extends AjaxBase {
 			// Set the flag as false once the template import is complete.
 			\CartFlows_Batch_Process::set_is_wcf_template_import( false );
 
-			$response_data['message']      = 'Funnel Imported successfully';
+			$stripped_keys = ( is_array( $imported_flow ) && ! empty( $imported_flow['stripped_script_keys'] ) )
+				? $imported_flow['stripped_script_keys']
+				: array();
+
+			if ( ! empty( $stripped_keys ) ) {
+				$response_data['message'] = sprintf(
+					/* translators: %d: number of script or page-builder items skipped during import. */
+					_n(
+						'Funnel imported. %d script or page-builder item was skipped because your account cannot author unfiltered HTML.',
+						'Funnel imported. %d script or page-builder items were skipped because your account cannot author unfiltered HTML.',
+						count( $stripped_keys ),
+						'cartflows'
+					),
+					count( $stripped_keys )
+				);
+				$response_data['stripped_script_keys'] = $stripped_keys;
+			} else {
+				$response_data['message'] = __( 'Funnel Imported successfully', 'cartflows' );
+			}
+
 			$response_data['redirect_url'] = admin_url( 'admin.php?page=' . CARTFLOWS_SLUG . '&path=flows' );
 
 		}
@@ -220,6 +253,12 @@ class Importer extends AjaxBase {
 
 		if ( ! $flow_id ) {
 			$response_data = array( 'message' => __( 'Invalid flow ID.', 'cartflows' ) );
+			wp_send_json_error( $response_data );
+		}
+
+		// Confirm the ID is a funnel the current user may edit before reading its data (IDOR guard).
+		if ( ! $this->user_can_edit_flow( $flow_id ) ) {
+			$response_data = array( 'message' => $this->get_error_msg( 'permission' ) );
 			wp_send_json_error( $response_data );
 		}
 

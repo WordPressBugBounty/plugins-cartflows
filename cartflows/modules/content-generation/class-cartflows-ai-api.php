@@ -102,7 +102,7 @@ class Cartflows_Ai_API extends ApiBase {
 			wp_send_json_error( array( 'message' => __( 'No access key provided.', 'cartflows' ) ) );
 		}
 		
-		$saved = Cartflows_Ai_Auth::get_instance()->save_auth( $access_key, Cartflows_Ai_Auth::get_instance()->key );
+		$saved = Cartflows_Ai_Auth::get_instance()->save_auth( $access_key );
 
 		if ( is_wp_error( $saved ) && $saved instanceof WP_Error ) {
 			wp_send_json_error( array( 'message' => $saved->get_error_message() ) );
@@ -116,14 +116,15 @@ class Cartflows_Ai_API extends ApiBase {
 	}
 
 	/**
-	 * Submit URLs to IndexNow API.
+	 * Return the account portal URL to connect or reconnect the site.
 	 *
 	 * @since x.x.x
 	 * @param WP_REST_Request<array<string, mixed>> $request Request object.
 	 * @return void
 	 */
 	public function get_auth_url( $request ) {
-		if ( Cartflows_Ai_Auth::get_instance()->get_auth_status() ) {
+		// A site that has to reconnect (old email-only connection, or a rejected token) gets a URL too.
+		if ( Cartflows_Ai_Auth::get_instance()->get_auth_status() && ! Cartflows_Ai_Auth::needs_reconnect() ) {
 			wp_send_json_success( array( 'message' => __( 'Authentication is already completed.', 'cartflows' ) ) );
 		}
 
